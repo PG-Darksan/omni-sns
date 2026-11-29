@@ -2287,4 +2287,189 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump();
   });
+
+  testWidgets('Close-all-except-main-tab button and gesture close only current account subtabs and return to main tab', (tester) async {
+    SharedPreferences.setMockInitialValues({
+      'omnisns_instances_v1': jsonEncode([
+        {
+          'instanceId': 'ig-main',
+          'serviceId': 'instagram',
+          'name': 'Instagram',
+          'accountLabel': 'メイン',
+          'profileName': 'omnisns_ig-main',
+          'category': 'major-sns',
+          'url': 'https://www.instagram.com/direct/inbox/',
+          'colorHex': '#E1306C',
+          'badge': 'IG',
+          'notificationsEnabled': true,
+          'order': 0,
+        },
+        {
+          'instanceId': 'bsky-main',
+          'serviceId': 'bluesky',
+          'name': 'Bluesky',
+          'accountLabel': 'メイン',
+          'profileName': 'omnisns_bsky-main',
+          'category': 'major-sns',
+          'url': 'https://bsky.app/',
+          'colorHex': '#0085FF',
+          'badge': 'BS',
+          'notificationsEnabled': true,
+          'order': 1,
+        },
+      ]),
+      'omnisns_settings_v1': jsonEncode({
+        'isDarkMode': true,
+        'activeInstanceId': 'ig-main',
+        'headerAccountScope': 'all',
+        'gesture': {
+          'enabled': true,
+          'triggerSide': 'right',
+          'handleXFraction': 0.90,
+          'handleYFraction': 0.62,
+          'dockedInHeader': false,
+          'gestures': {
+            'L': 'close-other-tabs',
+          },
+        },
+      }),
+    });
+    const mgrChannel = MethodChannel('com.pgdarksan.omnisns/webview_manager');
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(mgrChannel, (call) async => true);
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(SystemChannels.platform_views, (call) async => null);
+    addTearDown(() {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(mgrChannel, null);
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(SystemChannels.platform_views, null);
+    });
+
+    tester.view.physicalSize = const Size(480, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    expect(
+      kMobileGestureActions.any((a) => a.id == 'close-other-tabs'),
+      isTrue,
+    );
+
+    final store = AppStore();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: HomeScreen(store: store, onThemeChanged: (_) {}),
+      ),
+    );
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 100)));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+
+    // 初期状態ではサブタブバー非表示
+    expect(find.byKey(const ValueKey('subtab-strip')), findsNothing);
+
+    // Instagram メインコントローラからサブタブを2枚開く（2枚目をアクティブに）
+    final igMainCtrl = tester
+        .widget<OmniWebViewWidget>(find.byKey(const ValueKey('wv-ig-main')))
+        .controller;
+    igMainCtrl.onOpenNewTab?.call('https://www.instagram.com/alice/', false);
+    await tester.pump();
+    igMainCtrl.onOpenNewTab?.call('https://www.instagram.com/bob/', true);
+    await tester.pump();
+
+    // 狭い 360dp 幅でもサブタブバー＋「メイン以外」ボタンがオーバーフローしないことを検証
+    tester.view.physicalSize = const Size(360, 800);
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    expect(find.byKey(const ValueKey('subtab-strip')), findsOneWidget);
+    expect(find.byKey(const ValueKey('subtab-pill-main')), findsOneWidget);
+    expect(find.byKey(const ValueKey('subtab-pill-sub-1')), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('subtab-pill-sub-2'), skipOffstage: false),
+      findsOneWidget,
+    );
+    expect(find.byKey(const ValueKey('subtab-close-others-button')), findsOneWidget);
+
+    tester.view.physicalSize = const Size(480, 800);
+    await tester.pump();
+
+    final sub1Ctrl = tester
+        .widget<OmniWebViewWidget>(
+          find.byKey(const ValueKey('wv-sub-sub-1'), skipOffstage: false),
+        )
+        .controller;
+    final sub2Ctrl = tester
+        .widget<OmniWebViewWidget>(
+          find.byKey(const ValueKey('wv-sub-sub-2'), skipOffstage: false),
+        )
+        .controller;
+    expect(igMainCtrl.isActive, isFalse);
+    expect(sub2Ctrl.isActive, isTrue);
+
+    // 別アカウント（Bluesky）にもサブタブを1枚開いておく
+    final bskyPill = find.byKey(const ValueKey('header-account-pill-bsky-main'));
+    await tester.tap(bskyPill);
+    await tester.pump();
+    final bskyMainCtrl = tester
+        .widget<OmniWebViewWidget>(
+          find.byKey(const ValueKey('wv-bsky-main'), skipOffstage: false),
+        )
+        .controller;
+    bskyMainCtrl.onOpenNewTab?.call('https://bsky.app/profile/alice', true);
+    await tester.pump();
+    expect(
+      find.byKey(const ValueKey('subtab-pill-sub-3'), skipOffstage: false),
+      findsOneWidget,
+    );
+    final bskySubCtrl = tester
+        .widget<OmniWebViewWidget>(
+          find.byKey(const ValueKey('wv-sub-sub-3'), skipOffstage: false),
+        )
+        .controller;
+
+    // Instagram に戻り、「メイン以外」ボタンをタップ
+    final igPill = find.byKey(const ValueKey('header-account-pill-ig-main'));
+    await tester.tap(igPill);
+    await tester.pump();
+    expect(find.byKey(const ValueKey('subtab-close-others-button')), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('subtab-close-others-button')));
+    await tester.pump();
+
+    // Instagram の追加タブ2枚のみ閉じられ、メインタブが再アクティブ化する
+    expect(sub1Ctrl.isDisposed, isTrue);
+    expect(sub2Ctrl.isDisposed, isTrue);
+    expect(igMainCtrl.isDisposed, isFalse);
+    expect(igMainCtrl.isActive, isTrue);
+    expect(find.byKey(const ValueKey('subtab-strip')), findsNothing);
+    expect(find.text('メインタブ以外のタブ 2 件を閉じました'), findsOneWidget);
+
+    // Bluesky に切り替えると Bluesky のサブタブは残っている
+    await tester.tap(bskyPill);
+    await tester.pump();
+    expect(bskySubCtrl.isDisposed, isFalse);
+    expect(find.byKey(const ValueKey('subtab-strip')), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('subtab-pill-sub-3'), skipOffstage: false),
+      findsOneWidget,
+    );
+
+    // タッチジェスチャー（左スワイプに割り当てた close-other-tabs）でも一括クローズできる
+    final orb = find.byKey(const ValueKey('mobile-gesture-orb-0'));
+    final orbCenter = tester.getCenter(orb);
+    final g = await tester.startGesture(orbCenter);
+    await tester.pump(const Duration(milliseconds: 20));
+    await g.moveTo(Offset(orbCenter.dx - 90, orbCenter.dy));
+    await tester.pump(const Duration(milliseconds: 20));
+    await g.up();
+    await tester.pump();
+
+    expect(bskySubCtrl.isDisposed, isTrue);
+    expect(bskyMainCtrl.isDisposed, isFalse);
+    expect(bskyMainCtrl.isActive, isTrue);
+    expect(find.byKey(const ValueKey('subtab-strip')), findsNothing);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
+  });
 }

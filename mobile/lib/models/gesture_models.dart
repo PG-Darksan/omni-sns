@@ -139,6 +139,12 @@ const List<GestureActionDef> kMobileGestureActions = <GestureActionDef>[
     section: 'タブ操作',
   ),
   GestureActionDef(
+    id: 'close-other-tabs',
+    label: 'メインタブ以外をすべて閉じる',
+    section: 'タブ操作',
+    subtitle: '現在のアカウントの追加タブを一括で閉じます',
+  ),
+  GestureActionDef(
     id: 'previous-service',
     label: '上の項目へ（前のSNS）',
     section: 'SNS・アカウント切替',

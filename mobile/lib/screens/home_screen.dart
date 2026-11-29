@@ -1420,6 +1420,21 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (mounted) setState(() {});
   }
 
+  int _closeAllExtraSubTabs(String instanceId) {
+    final list = _extraTabs.remove(instanceId);
+    if (list == null || list.isEmpty) return 0;
+    final closedCount = list.length;
+    for (final t in list) {
+      t.controller.dispose();
+      _jevLiveByKey.remove('sub:${t.tabId}');
+      _accountFilterLiveByKey.remove('sub:${t.tabId}');
+    }
+    _activeSubTabId.remove(instanceId);
+    _syncActiveWebViews();
+    if (mounted) setState(() {});
+    return closedCount;
+  }
+
   void _disposeExtraSubTabsFor(String instanceId) {
     final list = _extraTabs.remove(instanceId);
     if (list != null) {
@@ -3879,6 +3894,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             _showGestureNotice('メインタブは閉じられません');
           }
         }
+      case 'close-other-tabs':
+        if (active != null && !_isGmailOpen) {
+          final closed = _closeAllExtraSubTabs(active.instanceId);
+          if (closed > 0) {
+            _showGestureNotice('メインタブ以外をすべて閉じました ($closed件)');
+          } else {
+            _showGestureNotice('メインタブ以外のタブはありません');
+          }
+        }
       case 'previous-service':
         _stepActiveService(-1);
       case 'next-service':
@@ -4411,6 +4435,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                           }
                         case 'sleep':
                           if (active != null) _sleepInstance(active.instanceId);
+                        case 'close-other-tabs':
+                          if (active != null && !_isGmailOpen) {
+                            final closed =
+                                _closeAllExtraSubTabs(active.instanceId);
+                            if (closed > 0) {
+                              _showSnack('メインタブ以外のタブ $closed 件を閉じました');
+                            }
+                          }
                         case 'copy-url':
                           final copyUrl = _isGmailOpen
                               ? _gmailRuntime.currentUrl
@@ -4521,6 +4553,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                             value: 'sleep',
                             child: Text('タブ休止（メモリ解放）'),
                           ),
+                          if ((_extraTabs[active.instanceId]?.isNotEmpty ??
+                              false))
+                            PopupMenuItem(
+                              value: 'close-other-tabs',
+                              child: Text(
+                                'メインタブ以外をすべて閉じる (${_extraTabs[active.instanceId]!.length})',
+                              ),
+                            ),
                         ],
                         const PopupMenuItem(
                           value: 'copy-url',
@@ -6236,7 +6276,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                           ),
                         ),
                         Text(
-                          'Android · v1.8.8',
+                          'Android · v1.8.9',
                           style: TextStyle(fontSize: 11, color: Colors.grey),
                         ),
                       ],
@@ -6400,6 +6440,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         : active.name;
 
     return Material(
+      key: const ValueKey('subtab-strip'),
       color: colorScheme.surfaceContainerLow,
       child: Container(
         height: 36,
@@ -6418,6 +6459,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                 children: [
                   _buildSubTabPill(
+                    key: const ValueKey('subtab-pill-main'),
                     label: mainTitle,
                     selected: activeTid == null,
                     isLoading: mainRt?.isLoading == true,
@@ -6428,6 +6470,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   ),
                   for (final sub in extras)
                     _buildSubTabPill(
+                      key: ValueKey('subtab-pill-${sub.tabId}'),
                       label: sub.runtime.title.trim().isEmpty
                           ? '新しいタブ'
                           : sub.runtime.title,
@@ -6446,6 +6489,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               ),
             ),
             IconButton(
+              key: const ValueKey('subtab-add-button'),
               icon: const Icon(Icons.add, size: 18),
               visualDensity: VisualDensity.compact,
               padding: EdgeInsets.zero,
@@ -6454,6 +6498,55 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               onPressed: () =>
                   _openUrlInNewSubTab(active, active.url, activate: false),
             ),
+            if (extras.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(2, 0, 6, 0),
+                child: Tooltip(
+                  message: 'メインタブ以外をすべて閉じる（${extras.length}件）',
+                  child: InkWell(
+                    key: const ValueKey('subtab-close-others-button'),
+                    borderRadius: BorderRadius.circular(8),
+                    onTap: () {
+                      final closed = _closeAllExtraSubTabs(active.instanceId);
+                      if (closed > 0) {
+                        HapticFeedback.lightImpact();
+                        _showSnack('メインタブ以外のタブ $closed 件を閉じました');
+                      }
+                    },
+                    child: Container(
+                      height: 27,
+                      padding: const EdgeInsets.symmetric(horizontal: 7),
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                        color: colorScheme.errorContainer.withValues(alpha: 0.72),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(
+                          color: colorScheme.error.withValues(alpha: 0.45),
+                        ),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.close_rounded,
+                            size: 13,
+                            color: colorScheme.onErrorContainer,
+                          ),
+                          const SizedBox(width: 2.5),
+                          Text(
+                            'メイン以外',
+                            style: TextStyle(
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w700,
+                              color: colorScheme.onErrorContainer,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
           ],
         ),
       ),
@@ -6461,6 +6554,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   Widget _buildSubTabPill({
+    Key? key,
     required String label,
     required bool selected,
     bool isLoading = false,
@@ -6469,6 +6563,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }) {
     final colorScheme = Theme.of(context).colorScheme;
     return Padding(
+      key: key,
       padding: const EdgeInsets.only(right: 6),
       child: InkWell(
         borderRadius: BorderRadius.circular(8),
