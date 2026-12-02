@@ -6514,7 +6514,7 @@ class OmniWebViewManager(
   var avatarCanvas = null;
   var avatarCtx = null;
   var enabled = false;
-  var currentCategory = '女の子';
+  var currentCategory = '';
   var timer = null;
   var cooldownTimer = null;
   var pumping = false;

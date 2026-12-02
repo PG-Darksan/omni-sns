@@ -115,7 +115,11 @@ class JevService extends ChangeNotifier {
 
   static const endpoint = 'https://api.typesafe.ai/v1/systemone';
   static const modelName = 'jev-latest';
-  static const defaultCategory = '女の子';
+  /// 分類欄の初期値（未入力）。ユーザーが分類を入力するまでフィルタは動作しない。
+  static const defaultCategory = '';
+
+  /// v1.8.9 以前の初期値。保存データの移行判定にのみ使用する。
+  static const legacyDefaultCategory = '女の子';
   static const defaultThreshold = 0.55;
   static const batchSize = 8;
   static const inputUsdPerMTok = 0.042;
@@ -123,6 +127,7 @@ class JevService extends ChangeNotifier {
   static const avatarTargetPx = 320;
 
   static const _settingsPrefKey = 'omnisns_jev_settings_v1';
+  static const _settingsSchemaVersion = 2;
   static const _cachePrefKey = 'omnisns_jev_cache_v1';
   static const _cacheMaxAge = Duration(days: 90);
   static const _maxCacheEntries = 4000;
@@ -138,7 +143,7 @@ class JevService extends ChangeNotifier {
   String _apiKey = '';
   bool _enabled = false;
   String _category = defaultCategory;
-  List<String> _recentCategories = <String>[defaultCategory];
+  List<String> _recentCategories = <String>[];
   double _threshold = defaultThreshold;
   String? lastError;
 
@@ -157,8 +162,12 @@ class JevService extends ChangeNotifier {
   String get apiKey => _apiKey;
   bool get hasApiKey => _apiKey.trim().isNotEmpty;
   bool get enabled => _enabled;
-  bool get isActive => _enabled && hasApiKey;
+  bool get hasCategory => _category.trim().isNotEmpty;
+  bool get isActive => _enabled && hasApiKey && hasCategory;
   String get category => _category;
+
+  /// 表示用の分類名（未入力なら「未設定」）。
+  String get categoryLabel => hasCategory ? _category : '未設定';
   List<String> get recentCategories => List.unmodifiable(_recentCategories);
   double get threshold => _threshold;
   int get cacheEntries => _cache.length;
@@ -176,7 +185,7 @@ class JevService extends ChangeNotifier {
 
   static String normalizeCategory(String raw) {
     final cleaned = raw.replaceAll(RegExp(r'\s+'), ' ').trim();
-    if (cleaned.isEmpty) return defaultCategory;
+    if (cleaned.isEmpty) return '';
     return cleaned.length > 60 ? cleaned.substring(0, 60) : cleaned;
   }
 
@@ -250,11 +259,23 @@ class JevService extends ChangeNotifier {
           _recentCategories = rawRecents
               .whereType<String>()
               .map(normalizeCategory)
+              .where((c) => c.isNotEmpty)
               .toSet()
               .take(_maxRecentCategories)
               .toList();
         }
-        if (_recentCategories.isEmpty) {
+        // 旧バージョンは分類欄に「女の子」を自動で入れて保存していた。
+        // フィルタを使っていない場合は自動入力分とみなし、分類欄を空に戻す。
+        final schema = (json['v'] as num?)?.toInt() ?? 1;
+        final wasActive =
+            _enabled && _apiKey.isNotEmpty && _category.isNotEmpty;
+        if (schema < _settingsSchemaVersion &&
+            _category == legacyDefaultCategory &&
+            !wasActive) {
+          _category = defaultCategory;
+          _recentCategories.remove(legacyDefaultCategory);
+        }
+        if (_recentCategories.isEmpty && _category.isNotEmpty) {
           _recentCategories = <String>[_category];
         }
         _threshold =
@@ -309,13 +330,15 @@ class JevService extends ChangeNotifier {
     if (category != null) {
       final norm = normalizeCategory(category);
       _category = norm;
-      _recentCategories.removeWhere(
-        (x) => x.toLowerCase() == norm.toLowerCase(),
-      );
-      _recentCategories.insert(0, norm);
-      if (_recentCategories.length > _maxRecentCategories) {
-        _recentCategories =
-            _recentCategories.take(_maxRecentCategories).toList();
+      if (norm.isNotEmpty) {
+        _recentCategories.removeWhere(
+          (x) => x.toLowerCase() == norm.toLowerCase(),
+        );
+        _recentCategories.insert(0, norm);
+        if (_recentCategories.length > _maxRecentCategories) {
+          _recentCategories =
+              _recentCategories.take(_maxRecentCategories).toList();
+        }
       }
     }
     if (enabled != null) _enabled = enabled;
@@ -454,6 +477,9 @@ class JevService extends ChangeNotifier {
       return (ok: false, message: 'TypeSafe API キーを入力してください');
     }
     final cat = normalizeCategory(candidateCategory ?? _category);
+    if (cat.isEmpty) {
+      return (ok: false, message: '表示したい分類を入力してください');
+    }
     final testIconB64 =
         base64Encode(makeSolidPng(width: avatarTargetPx, height: avatarTargetPx));
     final femaleMode = isFemalePresetCategory(cat);
@@ -1046,6 +1072,7 @@ class JevService extends ChangeNotifier {
       await prefs.setString(
         _settingsPrefKey,
         jsonEncode({
+          'v': _settingsSchemaVersion,
           'apiKey': _apiKey,
           'enabled': _enabled,
           'category': _category,

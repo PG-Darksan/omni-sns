@@ -2472,4 +2472,269 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump();
   });
+
+
+  test('JevService starts with an empty category and stays inactive until one is entered', () async {
+    expect(JevService.defaultCategory, isEmpty);
+    expect(JevService.normalizeCategory('   '), isEmpty);
+    expect(JevService.isFemalePresetCategory(''), isFalse);
+
+    var apiCalls = 0;
+    final jev = JevService(
+      inMemoryOnly: true,
+      avatarPreparer: (_) async => null,
+      poster: ({required apiKey, required body, required includeImageHeader}) async {
+        apiCalls++;
+        return (statusCode: 200, body: '{}');
+      },
+    );
+    expect(jev.category, isEmpty);
+    expect(jev.hasCategory, isFalse);
+    expect(jev.categoryLabel, '未設定');
+    expect(jev.recentCategories, isEmpty);
+
+    await jev.updateSettings(apiKey: 'test-key', enabled: true);
+    expect(jev.isActive, isFalse);
+    expect(jev.jsConfigPayload()['enabled'], isFalse);
+    final judged = await jev.judgeAccounts(const [
+      JevAccountCandidate(username: 'someone'),
+    ]);
+    expect(judged, isEmpty);
+
+    final test = await jev.testConnection('test-key');
+    expect(test.ok, isFalse);
+    expect(test.message, contains('分類を入力'));
+    expect(apiCalls, 0);
+
+    // 空欄で保存しても「未設定」のまま。最近使った分類にも空文字は入らない
+    await jev.updateSettings(category: '  ');
+    expect(jev.category, isEmpty);
+    expect(jev.recentCategories, isEmpty);
+
+    await jev.updateSettings(category: 'カフェ');
+    expect(jev.isActive, isTrue);
+    expect(jev.categoryLabel, 'カフェ');
+    expect(jev.recentCategories, ['カフェ']);
+  });
+
+  test('JevService clears the old auto-filled 女の子 category only when the filter was not in use', () async {
+    // 旧バージョンが自動で保存した「女の子」（フィルタ未使用）は空欄に戻す
+    SharedPreferences.setMockInitialValues({
+      'omnisns_jev_settings_v1': jsonEncode({
+        'apiKey': '',
+        'enabled': false,
+        'category': '女の子',
+        'recentCategories': ['女の子'],
+        'threshold': 0.55,
+      }),
+    });
+    final legacyIdle = JevService();
+    await legacyIdle.ensureLoaded();
+    expect(legacyIdle.category, isEmpty);
+    expect(legacyIdle.recentCategories, isEmpty);
+
+    // 旧バージョンでも実際にフィルタ ON で使っていた場合はそのまま維持
+    SharedPreferences.setMockInitialValues({
+      'omnisns_jev_settings_v1': jsonEncode({
+        'apiKey': 'k',
+        'enabled': true,
+        'category': '女の子',
+        'recentCategories': ['女の子'],
+      }),
+    });
+    final legacyActive = JevService();
+    await legacyActive.ensureLoaded();
+    expect(legacyActive.category, '女の子');
+    expect(legacyActive.isActive, isTrue);
+
+    // 新形式で明示的に保存された「女の子」は維持
+    SharedPreferences.setMockInitialValues({
+      'omnisns_jev_settings_v1': jsonEncode({
+        'v': 2,
+        'apiKey': '',
+        'enabled': false,
+        'category': '女の子',
+        'recentCategories': ['女の子'],
+      }),
+    });
+    final explicit = JevService();
+    await explicit.ensureLoaded();
+    expect(explicit.category, '女の子');
+    expect(explicit.recentCategories, ['女の子']);
+  });
+
+  testWidgets('Overflow menu keeps only essential items and copies the link of the page actually open', (tester) async {
+    SharedPreferences.setMockInitialValues({
+      'omnisns_instances_v1': jsonEncode([
+        {
+          'instanceId': 'ig-main',
+          'serviceId': 'instagram',
+          'name': 'Instagram',
+          'accountLabel': 'メイン',
+          'profileName': 'omnisns_ig-main',
+          'category': 'major-sns',
+          'url': 'https://www.instagram.com/direct/inbox/',
+          'colorHex': '#E1306C',
+          'badge': 'IG',
+          'notificationsEnabled': true,
+          'order': 0,
+        },
+      ]),
+      'omnisns_settings_v1': jsonEncode({
+        'isDarkMode': true,
+        'activeInstanceId': 'ig-main',
+        'gesture': {
+          'enabled': true,
+          'triggerSide': 'right',
+          'handleXFraction': 0.90,
+          'handleYFraction': 0.62,
+          'dockedInHeader': false,
+          'gestures': {
+            'L': 'copy-url',
+          },
+        },
+      }),
+    });
+    final copied = <String>[];
+    const mgrChannel = MethodChannel('com.pgdarksan.omnisns/webview_manager');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(mgrChannel, (call) async => true);
+    messenger.setMockMethodCallHandler(
+      SystemChannels.platform_views,
+      (call) async => null,
+    );
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') {
+        copied.add((call.arguments as Map)['text'] as String);
+      }
+      return null;
+    });
+    // 各 WebView のネイティブチャネル。getUrl は liveUrl を返す（null なら記録済み URL へフォールバック）
+    String? liveUrl;
+    final webviewChannels = [
+      for (var i = 0; i < 400; i++)
+        MethodChannel('com.pgdarksan.omnisns/webview_$i'),
+    ];
+    for (final ch in webviewChannels) {
+      messenger.setMockMethodCallHandler(
+        ch,
+        (call) async => call.method == 'getUrl' ? liveUrl : null,
+      );
+    }
+    addTearDown(() {
+      messenger.setMockMethodCallHandler(mgrChannel, null);
+      messenger.setMockMethodCallHandler(SystemChannels.platform_views, null);
+      messenger.setMockMethodCallHandler(SystemChannels.platform, null);
+      for (final ch in webviewChannels) {
+        messenger.setMockMethodCallHandler(ch, null);
+      }
+    });
+
+    tester.view.physicalSize = const Size(480, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    expect(kMobileGestureActions.any((a) => a.id == 'copy-url'), isTrue);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: HomeScreen(store: AppStore(), onThemeChanged: (_) {}),
+      ),
+    );
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 100)));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+
+    Future<void> openMenu() async {
+      await tester.tap(find.byKey(const ValueKey('header-overflow-menu')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+    }
+
+    // メニューは必要最小限の項目だけ
+    await openMenu();
+    expect(find.text('このページのリンクをコピー'), findsOneWidget);
+    expect(find.text('外部ブラウザで開く'), findsOneWidget);
+    expect(find.text('DM/ホーム画面へ戻る'), findsOneWidget);
+    expect(find.text('アプリ設定'), findsOneWidget);
+    for (final removed in const [
+      '戻る',
+      '進む',
+      '再読み込み',
+      'ヘッダーを折り畳む',
+      '下部タブを折り畳む',
+      'PC版サイトで表示',
+      'アカウント条件フィルタ（F/FW）',
+      '分類フィルタ（Jev）',
+      'タブ休止（メモリ解放）',
+      'タッチジェスチャー設定',
+      '現在のURLをコピー',
+    ]) {
+      expect(find.text(removed), findsNothing, reason: removed);
+    }
+
+    // メインタブ表示中はメインタブの URL をコピー
+    await tester.tap(find.text('このページのリンクをコピー'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.textContaining('リンクをコピーしました'), findsOneWidget);
+    expect(copied.last, 'https://www.instagram.com/direct/inbox/');
+
+    // リンクから開いた裏タブを表示中は、そのページの URL をコピー（メインタブの URL ではない）
+    final igMainCtrl = tester
+        .widget<OmniWebViewWidget>(find.byKey(const ValueKey('wv-ig-main')))
+        .controller;
+    igMainCtrl.onOpenNewTab?.call('https://example.com/glossary/cpu', true);
+    await tester.pump();
+    expect(find.byKey(const ValueKey('subtab-pill-sub-1')), findsOneWidget);
+
+    await openMenu();
+    await tester.tap(find.text('このページのリンクをコピー'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(copied.last, 'https://example.com/glossary/cpu');
+
+    // タブを長押しすると、そのタブのページのリンクをコピー
+    await tester.longPress(find.byKey(const ValueKey('subtab-pill-main')));
+    await tester.pump();
+    expect(copied.last, 'https://www.instagram.com/direct/inbox/');
+    await tester.longPress(find.byKey(const ValueKey('subtab-pill-sub-1')));
+    await tester.pump();
+    expect(copied.last, 'https://example.com/glossary/cpu');
+
+    // タッチジェスチャー（copy-url）でも表示中ページのリンクをコピー
+    final countBefore = copied.length;
+    final orb = find.byKey(const ValueKey('mobile-gesture-orb-0'));
+    final orbCenter = tester.getCenter(orb);
+    final g = await tester.startGesture(orbCenter);
+    await tester.pump(const Duration(milliseconds: 20));
+    await g.moveTo(Offset(orbCenter.dx - 90, orbCenter.dy));
+    await tester.pump(const Duration(milliseconds: 20));
+    await g.up();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(copied.length, countBefore + 1);
+    expect(copied.last, 'https://example.com/glossary/cpu');
+
+    // ページ内遷移（SPA）で記録が古くても、WebView が実際に表示中の URL を優先する
+    liveUrl = 'https://example.com/glossary/ram';
+    await openMenu();
+    await tester.tap(find.text('このページのリンクをコピー'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(copied.last, 'https://example.com/glossary/ram');
+    liveUrl = null;
+
+    // Jev 分類設定シートの分類欄は初期状態で空欄
+    await tester.tap(find.byKey(const ValueKey('jev-filter-chip')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    final catField = find.widgetWithText(TextField, '表示したい分類（自由入力）');
+    expect(catField, findsOneWidget);
+    expect(tester.widget<TextField>(catField).controller!.text, isEmpty);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
+  });
 }

@@ -3001,7 +3001,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           onOpenAccountFilterSettings: () => _showAccountFilterSheet(),
           jevSummary: _jev.isActive
               ? 'ON · 分類「${_jev.category}」· 累計 ${JevService.formatCostCompact(_jev.totalCostUsd)}'
-              : 'OFF · 分類「${_jev.category}」· 累計 ${JevService.formatCostCompact(_jev.totalCostUsd)}',
+              : 'OFF · 分類「${_jev.categoryLabel}」· 累計 ${JevService.formatCostCompact(_jev.totalCostUsd)}',
           onOpenJevSettings: () => _showJevSettingsSheet(),
           onClearAllCookies: () async {
             await OmniWebViewManager.clearAllCookies();
@@ -3086,6 +3086,72 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
     final c = _controllers[active.instanceId];
     return (c != null && !c.isDisposed) ? c : null;
+  }
+
+  /// [ctrl] の WebView が実際に表示している URL を返す。
+  /// SPA 内遷移などで記録が古い場合に備え、まず WebView から直接取得し、
+  /// 取れなければ [fallbackUrl] を使う。
+  Future<String?> _resolvePageUrl(
+    OmniWebViewController? ctrl,
+    String? fallbackUrl,
+  ) async {
+    if (ctrl != null && !ctrl.isDisposed) {
+      final live = await ctrl.getUrl().timeout(
+            const Duration(seconds: 1),
+            onTimeout: () => null,
+          );
+      if (isHttpOrHttpsUrl(live)) return live!.trim();
+    }
+    if (isHttpOrHttpsUrl(fallbackUrl)) return fallbackUrl!.trim();
+    return null;
+  }
+
+  /// 前面に表示中のページ（Gmail / 開いている裏タブ / メインタブ）の URL。
+  Future<String?> _currentForegroundPageUrl() async {
+    if (_isGmailOpen) {
+      return _resolvePageUrl(
+        _currentForegroundController(),
+        isHttpOrHttpsUrl(_gmailRuntime.currentUrl)
+            ? _gmailRuntime.currentUrl
+            : _gmailUrl,
+      );
+    }
+    final active = _activeInstance;
+    if (active == null) return null;
+    final extra = _activeExtraTabFor(active.instanceId);
+    if (extra != null) {
+      return _resolvePageUrl(extra.controller, extra.runtime.currentUrl);
+    }
+    final rt = _runtimeMap[active.instanceId];
+    return _resolvePageUrl(
+      _controllers[active.instanceId],
+      isHttpOrHttpsUrl(rt?.currentUrl) ? rt!.currentUrl : active.url,
+    );
+  }
+
+  Future<void> _copyPageUrl(String? url, {bool viaGesture = false}) async {
+    void notify(String text, {bool isError = false}) {
+      if (viaGesture) {
+        _showGestureNotice(text, isError: isError);
+      } else {
+        _showSnack(text);
+      }
+    }
+
+    if (url == null) {
+      notify('コピーできるリンクがありません', isError: true);
+      return;
+    }
+    await Clipboard.setData(ClipboardData(text: url));
+    if (!mounted) return;
+    HapticFeedback.lightImpact();
+    final shown = url.length > 64 ? '${url.substring(0, 63)}…' : url;
+    notify('リンクをコピーしました\n$shown');
+  }
+
+  Future<void> _copyCurrentPageUrl({bool viaGesture = false}) async {
+    final url = await _currentForegroundPageUrl();
+    await _copyPageUrl(url, viaGesture: viaGesture);
   }
 
   void _showGestureNotice(String text, {bool isError = false}) {
@@ -3821,7 +3887,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final ctrl = _currentForegroundController();
     final active = _activeInstance;
     final activeGroup = _activeGroup;
-    final activeRt = active != null ? _runtimeMap[active.instanceId] : null;
 
     switch (action) {
       case 'go-back':
@@ -3955,17 +4020,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           _sleepInstance(active.instanceId);
         }
       case 'open-external':
-        if (_isGmailOpen) {
-          final url = isHttpOrHttpsUrl(_gmailRuntime.currentUrl)
-              ? _gmailRuntime.currentUrl
-              : _gmailUrl;
-          await _openExternalUrlSafely(url);
-        } else if (active != null) {
-          final url = isHttpOrHttpsUrl(activeRt?.currentUrl)
-              ? activeRt!.currentUrl
-              : active.url;
-          await _openExternalUrlSafely(url);
-        }
+        final url = await _currentForegroundPageUrl();
+        if (url != null) await _openExternalUrlSafely(url);
+      case 'copy-url':
+        await _copyCurrentPageUrl(viaGesture: true);
       case 'gesture:settings':
         await _openGestureSettings();
     }
@@ -4356,19 +4414,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     onPressed: _openCatalog,
                   ),
                   PopupMenuButton<String>(
+                    key: const ValueKey('header-overflow-menu'),
                     onSelected: (value) async {
-                      final ctrl = _currentForegroundController();
                       switch (value) {
-                        case 'back':
-                          if (ctrl != null && await ctrl.canGoBack()) {
-                            await ctrl.goBack();
-                          }
-                        case 'forward':
-                          if (ctrl != null && await ctrl.canGoForward()) {
-                            await ctrl.goForward();
-                          }
-                        case 'reload':
-                          await _reloadActiveTab();
+                        case 'copy-url':
+                          await _copyCurrentPageUrl();
                         case 'home':
                           if (_isGmailOpen) {
                             final g = _ensureGmailController();
@@ -4405,82 +4455,22 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                               await c.loadUrl(active.url);
                             }
                           }
-                        case 'toggle-desktop-ua':
-                          if (active != null && !_isGmailOpen) {
-                            await _toggleDesktopMode(active);
-                          }
-                        case 'account-filter':
-                          await _showAccountFilterSheet();
-                        case 'jev-filter':
-                          await _showJevSettingsSheet();
-                        case 'toggle-header':
-                          await _toggleHeaderCollapsed();
-                        case 'toggle-bottom-tabs':
-                          await _toggleBottomTabsCollapsed();
-                        case 'follow-counter':
-                          if (active != null) {
-                            final resolved = _resolveCounterTarget(active);
-                            if (resolved.target != null) {
-                              await _showFollowCounterSheet(
-                                resolved.target!,
-                                crossSiteSourceName: resolved.isCrossSite
-                                    ? (activeGroup?.displayName ?? active.name)
-                                    : null,
-                              );
-                            } else if (resolved.effectiveService != null) {
-                              _showSnack(
-                                '${_serviceDisplayName(resolved.effectiveService!)} を追加するとカウントできます',
-                              );
-                            }
-                          }
-                        case 'sleep':
-                          if (active != null) _sleepInstance(active.instanceId);
-                        case 'close-other-tabs':
-                          if (active != null && !_isGmailOpen) {
-                            final closed =
-                                _closeAllExtraSubTabs(active.instanceId);
-                            if (closed > 0) {
-                              _showSnack('メインタブ以外のタブ $closed 件を閉じました');
-                            }
-                          }
-                        case 'copy-url':
-                          final copyUrl = _isGmailOpen
-                              ? _gmailRuntime.currentUrl
-                              : (activeRt?.currentUrl ?? active?.url ?? '');
-                          if (copyUrl.isNotEmpty) {
-                            await Clipboard.setData(ClipboardData(text: copyUrl));
-                            _showSnack('現在のURLをコピーしました');
-                          }
                         case 'external':
-                          if (_isGmailOpen) {
-                            final url = isHttpOrHttpsUrl(_gmailRuntime.currentUrl)
-                                ? _gmailRuntime.currentUrl
-                                : _gmailUrl;
-                            await _openExternalUrlSafely(url);
-                          } else if (active != null) {
-                            final url = isHttpOrHttpsUrl(activeRt?.currentUrl)
-                                ? activeRt!.currentUrl
-                                : active.url;
-                            await _openExternalUrlSafely(url);
-                          }
-                        case 'archived-logins':
-                          await _openCatalog(initialCategory: 'archived');
-                        case 'gesture-settings':
-                          await _openGestureSettings();
+                          final url = await _currentForegroundPageUrl();
+                          if (url != null) await _openExternalUrlSafely(url);
                         case 'settings':
                           await _openSettings();
                       }
                     },
                     itemBuilder: (_) => [
                       if (_isGmailOpen || active != null) ...[
-                        const PopupMenuItem(value: 'back', child: Text('戻る')),
                         const PopupMenuItem(
-                          value: 'forward',
-                          child: Text('進む'),
+                          value: 'copy-url',
+                          child: Text('このページのリンクをコピー'),
                         ),
                         const PopupMenuItem(
-                          value: 'reload',
-                          child: Text('再読み込み'),
+                          value: 'external',
+                          child: Text('外部ブラウザで開く'),
                         ),
                         PopupMenuItem(
                           value: 'home',
@@ -4490,100 +4480,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                                 : 'DM/ホーム画面へ戻る',
                           ),
                         ),
-                        if (active != null && !_isGmailOpen)
-                          PopupMenuItem(
-                            value: 'toggle-desktop-ua',
-                            child: Text(
-                              active.isDesktopUa
-                                  ? 'スマホ版サイトに戻す（現在PC版）'
-                                  : 'PC版サイトで表示',
-                            ),
-                          ),
-                        PopupMenuItem(
-                          value: 'account-filter',
-                          child: Text(
-                            _settings.accountFilter.isActive
-                                ? '条件フィルタ: ${_settings.accountFilter.summaryLabel}（ON）'
-                                : 'アカウント条件フィルタ（F/FW）',
-                          ),
-                        ),
-                        PopupMenuItem(
-                          value: 'jev-filter',
-                          child: Text(
-                            _jev.isActive
-                                ? '分類フィルタ: ${_jev.category}（ON）'
-                                : '分類フィルタ（Jev）',
-                          ),
-                        ),
-                        const PopupMenuItem(
-                          value: 'toggle-header',
-                          child: Text('ヘッダーを折り畳む'),
-                        ),
-                        PopupMenuItem(
-                          value: 'toggle-bottom-tabs',
-                          child: Text(
-                            tabsCollapsed ? '下部タブを展開' : '下部タブを折り畳む',
-                          ),
-                        ),
-                        if (active != null && !_isGmailOpen) ...[
-                          () {
-                            final resolved = _resolveCounterTarget(active);
-                            final counterInst = resolved.target;
-                            final winH = _settings.followWindowHours;
-                            final fCount = counterInst
-                                    ?.effectiveFollowCountInWindow(winH) ??
-                                0;
-                            final ufCount = counterInst
-                                    ?.effectiveUnfollowCountInWindow(winH) ??
-                                0;
-                            final prefix = resolved.isCrossSite &&
-                                    resolved.effectiveService != null
-                                ? '${_serviceDisplayName(resolved.effectiveService!)} '
-                                : '';
-                            return PopupMenuItem(
-                              value: 'follow-counter',
-                              child: Text(
-                                ufCount > 0
-                                    ? '$prefixフォロー/解除 (直近${winH}h +$fCount / -$ufCount)'
-                                    : '$prefixフォロー/解除 (直近${winH}h $fCount回)',
-                              ),
-                            );
-                          }(),
-                          const PopupMenuItem(
-                            value: 'sleep',
-                            child: Text('タブ休止（メモリ解放）'),
-                          ),
-                          if ((_extraTabs[active.instanceId]?.isNotEmpty ??
-                              false))
-                            PopupMenuItem(
-                              value: 'close-other-tabs',
-                              child: Text(
-                                'メインタブ以外をすべて閉じる (${_extraTabs[active.instanceId]!.length})',
-                              ),
-                            ),
-                        ],
-                        const PopupMenuItem(
-                          value: 'copy-url',
-                          child: Text('現在のURLをコピー'),
-                        ),
-                        const PopupMenuItem(
-                          value: 'external',
-                          child: Text('外部ブラウザで開く'),
-                        ),
                         const PopupMenuDivider(),
                       ],
-                      PopupMenuItem(
-                        value: 'archived-logins',
-                        child: Text(
-                          _archivedInstances.isNotEmpty
-                              ? 'ログイン記憶を呼び出す (${_archivedInstances.length})'
-                              : 'ログイン記憶',
-                        ),
-                      ),
-                      const PopupMenuItem(
-                        value: 'gesture-settings',
-                        child: Text('タッチジェスチャー設定'),
-                      ),
                       const PopupMenuItem(
                         value: 'settings',
                         child: Text('アプリ設定'),
@@ -4969,12 +4867,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     Tooltip(
                       message: _jev.isActive
                           ? '分類フィルタ ON（${_jev.category}）· 長押しで設定'
-                          : '分類フィルタ OFF（${_jev.category}）· 長押しで設定',
+                          : '分類フィルタ OFF（${_jev.categoryLabel}）· 長押しで設定',
                       child: InkWell(
                         key: const ValueKey('collapsed-jev-filter-chip'),
                         borderRadius: BorderRadius.circular(99),
                         onTap: () async {
-                          if (!_jev.hasApiKey) {
+                          if (!_jev.hasApiKey || !_jev.hasCategory) {
                             await _showJevSettingsSheet();
                           } else {
                             final next = !_jev.enabled;
@@ -5631,12 +5529,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               child: Tooltip(
                 message: _jev.isActive
                     ? '分類フィルタ ON（${_jev.category}）· 長押しで設定'
-                    : '分類フィルタ OFF（${_jev.category}）· 長押しで設定',
+                    : '分類フィルタ OFF（${_jev.categoryLabel}）· 長押しで設定',
                 child: InkWell(
                   key: const ValueKey('jev-filter-chip'),
                   borderRadius: BorderRadius.circular(99),
                   onTap: () async {
-                    if (!_jev.hasApiKey) {
+                    if (!_jev.hasApiKey || !_jev.hasCategory) {
                       await _showJevSettingsSheet();
                     } else {
                       final next = !_jev.enabled;
@@ -6467,6 +6365,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                       setState(() => _activeSubTabId.remove(active.instanceId));
                       _syncActiveWebViews();
                     },
+                    onLongPress: () async {
+                      final url = await _resolvePageUrl(
+                        _controllers[active.instanceId],
+                        isHttpOrHttpsUrl(mainRt?.currentUrl)
+                            ? mainRt!.currentUrl
+                            : active.url,
+                      );
+                      await _copyPageUrl(url);
+                    },
                   ),
                   for (final sub in extras)
                     _buildSubTabPill(
@@ -6481,6 +6388,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                           () => _activeSubTabId[active.instanceId] = sub.tabId,
                         );
                         _syncActiveWebViews();
+                      },
+                      onLongPress: () async {
+                        final url = await _resolvePageUrl(
+                          sub.controller,
+                          sub.runtime.currentUrl,
+                        );
+                        await _copyPageUrl(url);
                       },
                       onClose: () =>
                           _closeExtraSubTab(active.instanceId, sub.tabId),
@@ -6559,6 +6473,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     required bool selected,
     bool isLoading = false,
     required VoidCallback onTap,
+    VoidCallback? onLongPress,
     VoidCallback? onClose,
   }) {
     final colorScheme = Theme.of(context).colorScheme;
@@ -6568,6 +6483,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       child: InkWell(
         borderRadius: BorderRadius.circular(8),
         onTap: onTap,
+        onLongPress: onLongPress,
         child: Container(
           constraints: const BoxConstraints(maxWidth: 160),
           padding: EdgeInsets.fromLTRB(9, 0, onClose != null ? 4 : 9, 0),
@@ -7068,13 +6984,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                           child: FilledButton(
                             onPressed: () async {
                               final trimmedKey = keyCtrl.text.trim();
-                              final trimmedCat = catCtrl.text.trim().isEmpty
-                                  ? JevService.defaultCategory
-                                  : catCtrl.text.trim();
+                              final trimmedCat = catCtrl.text.trim();
                               final reset = await _jev.updateSettings(
                                 apiKey: trimmedKey,
                                 category: trimmedCat,
-                                enabled: enabled && trimmedKey.isNotEmpty,
+                                enabled: enabled &&
+                                    trimmedKey.isNotEmpty &&
+                                    trimmedCat.isNotEmpty,
                                 threshold: threshold,
                               );
                               _syncJevConfigToAllControllers(
@@ -7085,7 +7001,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                                 _showSnack(
                                   _jev.isActive
                                       ? 'Jev 分類「${_jev.category}」を適用しました'
-                                      : 'Jev 分類フィルタ設定を保存しました',
+                                      : (enabled && trimmedCat.isEmpty
+                                          ? '分類が未入力のため Jev 分類フィルタは OFF のまま保存しました'
+                                          : 'Jev 分類フィルタ設定を保存しました'),
                                 );
                               }
                             },

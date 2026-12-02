@@ -222,6 +222,12 @@ const List<GestureActionDef> kMobileGestureActions = <GestureActionDef>[
     section: 'ツール・表示',
   ),
   GestureActionDef(
+    id: 'copy-url',
+    label: 'ページのリンクをコピー',
+    section: 'ツール・表示',
+    subtitle: '開いているタブのページURLをクリップボードへコピー',
+  ),
+  GestureActionDef(
     id: 'gesture:settings',
     label: 'ジェスチャー設定を開く',
     section: 'ツール・表示',
