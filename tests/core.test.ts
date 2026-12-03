@@ -813,5 +813,397 @@ test('Windows and Android UNREAD_SYNC_JS parse cleanly, fit JVM limits, and clea
   assert.equal(posted[posted.length - 1].cleared, true);
   assert.equal(posted[posted.length - 1].unreadOverride, 0);
   assert.equal(posted[posted.length - 1].rawUnread, 1);
+
+  // Inside an iframe (window !== window.top), UNREAD_SYNC_JS exits cleanly without posting
+  const iframePosted: unknown[] = [];
+  const iframeSandbox: Record<string, unknown> = {
+    ...sandbox,
+    __omniUnreadSyncInstalled: undefined,
+    top: { isTop: true },
+    chrome: {
+      webview: {
+        postMessage(raw: string) {
+          iframePosted.push(raw);
+        }
+      }
+    }
+  };
+  iframeSandbox.window = iframeSandbox;
+  vm.runInNewContext(winScript, iframeSandbox);
+  assert.equal(iframePosted.length, 0);
+  assert.equal(iframeSandbox.__omniUnreadSyncInstalled, undefined);
+});
+
+test('Windows and Android PROFILE_STATS_JS preserve locked-account follow attempts on decline and support cross-account share vs isolate', () => {
+  const winSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src-tauri/src/platform_win.rs'),
+    'utf8'
+  );
+  const ktSrc = fs.readFileSync(
+    path.resolve(
+      process.cwd(),
+      'mobile/android/app/src/main/kotlin/com/pgdarksan/omni_sns_mobile/OmniWebView.kt'
+    ),
+    'utf8'
+  );
+
+  const winMatch = /const PROFILE_STATS_JS: &str = r#"([\s\S]*?)"#;/.exec(winSrc);
+  assert.ok(winMatch, 'Windows PROFILE_STATS_JS must exist');
+  const winScript = winMatch[1].replace('__OMNI_BRIDGE_TOKEN__', 'tok-fh');
+
+  const partRe = /private val PROFILE_STATS_JS_PART_\d+: String = """\r?\n([\s\S]*?)\r?\n"""/g;
+  const parts: string[] = [];
+  let pm: RegExpExecArray | null;
+  while ((pm = partRe.exec(ktSrc)) !== null) {
+    parts.push(pm[1]);
+  }
+  const andScript = parts.join('\n').replace(/\$\{'\$'\}/g, '$').replace('__OMNISNS_FOLLOW_TOKEN__', 'tok-and');
+
+  function runProfileStatsHarness(script: string, mode: 'win' | 'android') {
+    const posted: Array<Record<string, unknown>> = [];
+    const storageMap = new Map<string, string>();
+    const pendingTimers: Array<() => void> = [];
+    const docEl = {
+      classList: {
+        _set: new Set<string>(),
+        toggle(c: string, force?: boolean) {
+          if (force) this._set.add(c);
+          else this._set.delete(c);
+        },
+        contains(c: string) {
+          return this._set.has(c);
+        }
+      },
+      appendChild() {},
+      getAttribute() {
+        return null;
+      }
+    };
+    const doc: Record<string, unknown> = {
+      readyState: 'complete',
+      title: 'Instagram',
+      head: { appendChild() {} },
+      body: {
+        appendChild() {},
+        querySelectorAll() {
+          return [];
+        }
+      },
+      documentElement: docEl,
+      getElementById() {
+        return null;
+      },
+      createElement() {
+        return {
+          id: '',
+          textContent: '',
+          style: {},
+          setAttribute() {},
+          appendChild() {}
+        };
+      },
+      querySelector() {
+        return null;
+      },
+      querySelectorAll() {
+        return [];
+      },
+      addEventListener() {}
+    };
+    const sandbox: Record<string, unknown> = {
+      Date,
+      Set,
+      Map,
+      WeakSet,
+      WeakMap,
+      Math,
+      Number,
+      String,
+      Object,
+      Array,
+      RegExp,
+      JSON,
+      URL,
+      Promise,
+      parseInt,
+      parseFloat,
+      encodeURIComponent,
+      decodeURIComponent,
+      setTimeout: (fn: () => void) => {
+        pendingTimers.push(fn);
+        return pendingTimers.length;
+      },
+      clearTimeout: () => {},
+      setInterval: () => 0,
+      clearInterval: () => {},
+      requestAnimationFrame: (fn: () => void) => fn(),
+      location: {
+        hostname: 'www.instagram.com',
+        pathname: '/locked_girl/',
+        href: 'https://www.instagram.com/locked_girl/',
+        origin: 'https://www.instagram.com',
+        search: ''
+      },
+      history: { pushState() {}, replaceState() {} },
+      document: doc,
+      localStorage: {
+        getItem: (k: string) => storageMap.get(k) ?? null,
+        setItem: (k: string, v: string) => storageMap.set(k, v),
+        removeItem: (k: string) => storageMap.delete(k)
+      },
+      addEventListener() {},
+      dispatchEvent() {},
+      CustomEvent: class {
+        constructor(public type: string, public detail?: unknown) {}
+      },
+      MutationObserver: class {
+        observe() {}
+        disconnect() {}
+      },
+      fetch: async () => ({
+        ok: false,
+        status: 404,
+        text: async () => '',
+        json: async () => ({}),
+        headers: { get: () => '' },
+        clone() {
+          return this;
+        }
+      }),
+      getComputedStyle: () => ({ backgroundColor: 'rgb(0, 0, 0)', color: 'rgb(255, 255, 255)' })
+    };
+    if (mode === 'win') {
+      sandbox.chrome = {
+        webview: {
+          postMessage(raw: string) {
+            posted.push(JSON.parse(raw));
+          }
+        }
+      };
+    } else {
+      sandbox.OmniFollowChannel = {
+        postMessage(raw: string) {
+          posted.push(JSON.parse(raw));
+        }
+      };
+    }
+    sandbox.window = sandbox;
+    sandbox.top = sandbox;
+    vm.runInNewContext(script, sandbox);
+    return { sandbox, posted, flushTimers: () => { while (pendingTimers.length) pendingTimers.shift()!(); } };
+  }
+
+  for (const mode of ['win', 'android'] as const) {
+    const { sandbox, posted, flushTimers } = runProfileStatsHarness(
+      mode === 'win' ? winScript : andScript,
+      mode
+    );
+    const onFollowAction = sandbox.__omniOnFollowAction as (a: string, k: string, fb: string) => void;
+    const getEntry = sandbox.__omniGetFollowHistoryEntry as (u: string) => {
+      self: { ts: number; s: string } | null;
+      other: { ts: number; s: string; accounts: string[] } | null;
+      pendingRequest: boolean;
+    } | null;
+    const applyHistory = sandbox.__omniFollowHistoryApply as (snap: Record<string, unknown>) => void;
+    const deltaHistory = sandbox.__omniFollowHistoryDelta as (delta: Record<string, unknown>) => void;
+
+    assert.equal(typeof onFollowAction, 'function', `${mode}: __omniOnFollowAction exists`);
+    assert.equal(typeof getEntry, 'function', `${mode}: __omniGetFollowHistoryEntry exists`);
+    assert.equal(typeof applyHistory, 'function', `${mode}: __omniFollowHistoryApply exists`);
+    assert.equal(typeof deltaHistory, 'function', `${mode}: __omniFollowHistoryDelta exists`);
+
+    // 1. User attempts to follow a locked account (@locked_girl)
+    onFollowAction('follow', '99887766', 'locked_girl');
+    flushTimers();
+    const afterAttempt = getEntry('locked_girl');
+    assert.ok(afterAttempt && afterAttempt.self, `${mode}: locked_girl recorded in self history`);
+
+    // Verify bridge posted follow-history-record to host
+    const expectedType = mode === 'win' ? 'omnisns:follow-history-record' : 'follow-history-record';
+    assert.ok(
+      posted.some((m) => m.type === expectedType),
+      `${mode}: must post ${expectedType} to host`
+    );
+
+    // 2. Even after unfollow / decline, follow-attempt history MUST remain permanently visible
+    onFollowAction('unfollow', '99887766', 'locked_girl');
+    const afterDecline = getEntry('locked_girl');
+    assert.ok(
+      afterDecline && afterDecline.self,
+      `${mode}: locked_girl history must persist after unfollow/decline`
+    );
+
+    // 3. Cross-account sharing ON: other account's request history appears with account label
+    applyHistory({
+      platformKey: 'instagram',
+      shared: true,
+      self: { locked_girl: [1700000100, 'r'] },
+      other: { other_locked: [1700000200, 'r', ['@sub_acc']] }
+    });
+    const sharedOther = getEntry('other_locked');
+    assert.ok(sharedOther && sharedOther.other, `${mode}: shared other account history visible`);
+    assert.equal(sharedOther!.other!.s, 'r');
+    assert.deepEqual(sharedOther!.other!.accounts, ['@sub_acc']);
+
+    // 4. Cross-account sharing OFF: other account's history is strictly hidden, own history remains
+    applyHistory({
+      platformKey: 'instagram',
+      shared: false,
+      self: { locked_girl: [1700000100, 'r'] },
+      other: {}
+    });
+    assert.equal(getEntry('other_locked'), null, `${mode}: other history hidden when sharing OFF`);
+    const ownStillThere = getEntry('locked_girl');
+    assert.ok(ownStillThere && ownStillThere.self && ownStillThere.self.s === 'r');
+  }
+});
+
+test('JEV_FILTER_JS discards stale in-flight results when category changes mid-request via configEpoch', async () => {
+  const winSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src-tauri/src/platform_win.rs'),
+    'utf8'
+  );
+  const m = /const JEV_FILTER_JS: &str = r#"([\s\S]*?)"#;/.exec(winSrc);
+  assert.ok(m, 'JEV_FILTER_JS must exist');
+  const script = m[1].replace('__OMNI_BRIDGE_TOKEN__', 'tok-jev');
+
+  const checkRequests: Array<{ reqId: string; candidates: Array<{ u: string }> }> = [];
+  const rowAttrs = new Map<string, string>();
+  const mockAnchor = {
+    getAttribute: (k: string) => (k === 'href' ? '/alice_cat/' : null),
+    closest: (sel: string) => (sel.includes('data-omni-ff-row') ? mockRow : null),
+    querySelector: () => null,
+    textContent: 'alice_cat',
+    getBoundingClientRect: () => ({ top: 120, bottom: 160, width: 120, height: 40 })
+  };
+  const mockRow: Record<string, unknown> = {
+    setAttribute: (k: string, v: string) => rowAttrs.set(k, v),
+    getAttribute: (k: string) => (k === 'data-omni-ff-row' ? 'alice_cat' : (rowAttrs.get(k) ?? null)),
+    hasAttribute: (k: string) => k === 'data-omni-ff-row' || rowAttrs.has(k),
+    removeAttribute: (k: string) => rowAttrs.delete(k),
+    closest: () => null,
+    querySelector: () => mockAnchor,
+    querySelectorAll: () => [],
+    getBoundingClientRect: () => ({ top: 120, bottom: 168, width: 320, height: 48 })
+  };
+  const mockDialog = {
+    contains: (el: unknown) => el === mockRow || el === mockAnchor,
+    getBoundingClientRect: () => ({ top: 0, bottom: 600, width: 400, height: 600 }),
+    querySelectorAll: (sel: string) => {
+      if (sel.includes('h1') || sel.includes('role="heading"')) {
+        return [{
+          children: [],
+          tagName: 'H2',
+          textContent: 'フォロワー',
+          getAttribute: () => 'heading',
+          getBoundingClientRect: () => ({ top: 20, bottom: 45, width: 120, height: 25 })
+        }];
+      }
+      if (sel.includes('a[href')) return [mockAnchor];
+      if (sel.includes('data-omni-ff-row')) return [mockRow];
+      if (sel.includes('data-omni-jev-row')) return rowAttrs.has('data-omni-jev-row') ? [mockRow] : [];
+      return [];
+    },
+    querySelector: () => null
+  };
+  const docEl = {
+    classList: {
+      toggle() {},
+      contains: () => false
+    },
+    appendChild() {}
+  };
+  const doc: Record<string, unknown> = {
+    readyState: 'complete',
+    head: { appendChild() {} },
+    body: {
+      querySelectorAll: () => [],
+      scrollHeight: 600
+    },
+    documentElement: docEl,
+    scrollingElement: { scrollHeight: 600, clientHeight: 600 },
+    getElementById: () => null,
+    createElement: () => ({ id: '', textContent: '', style: {}, setAttribute() {} }),
+    querySelector: () => null,
+    querySelectorAll: (sel: string) => {
+      if (sel === '[role="dialog"]') return [mockDialog];
+      if (sel.includes('data-omni-jev-match')) return [mockRow];
+      return [];
+    },
+    addEventListener() {}
+  };
+  const sandbox: Record<string, unknown> = {
+    Date,
+    Set,
+    Map,
+    WeakSet,
+    WeakMap,
+    Math,
+    Number,
+    String,
+    Object,
+    Array,
+    RegExp,
+    JSON,
+    URL,
+    Promise,
+    setTimeout: (fn: () => void, ms?: number) => {
+      if (!ms || ms <= 30) {
+        Promise.resolve().then(fn);
+      }
+      return 1;
+    },
+    clearTimeout: () => {},
+    location: {
+      hostname: 'www.instagram.com',
+      pathname: '/target_owner/followers/',
+      search: ''
+    },
+    document: doc,
+    addEventListener() {},
+    chrome: {
+      webview: {
+        postMessage(raw: string) {
+          const parsed = JSON.parse(raw);
+          if (parsed.type === 'omnisns:jev-check') {
+            checkRequests.push({ reqId: parsed.reqId, candidates: parsed.candidates });
+          }
+        }
+      }
+    },
+    MutationObserver: class {
+      observe() {}
+      disconnect() {}
+    },
+    getComputedStyle: () => ({ overflowY: 'visible' })
+  };
+  sandbox.window = sandbox;
+  sandbox.top = sandbox;
+  vm.runInNewContext(script, sandbox);
+
+  const applyConfig = sandbox.__omniJevApplyConfig as (cfg: Record<string, unknown>) => void;
+  const resolveJev = sandbox.__omniJevResolve as (reqId: string, map: Record<string, boolean>) => void;
+
+  // 1. Start filtering for "女の子" -> triggers check request #1
+  applyConfig({ enabled: true, category: '女の子', resetJudged: true });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(checkRequests.length, 1);
+  const staleReqId = checkRequests[0].reqId;
+
+  // 2. User switches category to "猫" BEFORE request #1 returns!
+  applyConfig({ enabled: true, category: '猫', resetJudged: true });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(checkRequests.length, 2, 'must immediately send new batch for new category without stalling');
+  const freshReqId = checkRequests[1].reqId;
+
+  // 3. Stale request #1 returns true (girl), fresh request #2 returns false (not cat)
+  resolveJev(staleReqId, { alice_cat: true });
+  await new Promise((r) => setTimeout(r, 10));
+  // Stale result must NOT mark alice_cat as matched!
+  assert.notEqual(rowAttrs.get('data-omni-jev-match'), '1');
+
+  resolveJev(freshReqId, { alice_cat: false });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(rowAttrs.get('data-omni-jev-match'), '0');
 });
 

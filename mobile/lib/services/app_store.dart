@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:math';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../models/follow_history.dart';
 import '../models/service_models.dart';
 import 'omni_webview.dart';
 
@@ -23,6 +24,7 @@ class AppStore {
   static const _followSyncSettingsKey = 'omnisns_follow_sync_settings_v1';
   static const _followSyncLedgerKey = 'omnisns_follow_sync_ledger_v1';
   static const _followSyncTokenSecretKey = 'follow_sync_github_token_v1';
+  static const _followHistoryKey = 'omnisns_follow_history_v1';
 
   Future<void> _writeQueue = Future<void>.value();
 
@@ -266,6 +268,9 @@ class AppStore {
     });
   }
 
+  String? _lastSavedSecureToken;
+  bool _secureStorageAvailable = false;
+
   Future<(FollowSyncSettings, FollowSyncLedger)> loadFollowSyncState() async {
     final prefs = await SharedPreferences.getInstance();
     FollowSyncSettings syncSettings = const FollowSyncSettings();
@@ -290,10 +295,12 @@ class AppStore {
     // 旧バージョンの平文 PAT が SharedPreferences に残っている場合は Keystore へ移行して平文を消去する。
     final (secureSupported, secureToken) =
         await OmniWebViewManager.secureGetSecret(_followSyncTokenSecretKey);
+    _secureStorageAvailable = secureSupported;
     if (secureSupported) {
       final legacyPlaintextToken = syncSettings.githubToken.trim();
       final encryptedToken = (secureToken ?? '').trim();
       if (encryptedToken.isNotEmpty) {
+        _lastSavedSecureToken = encryptedToken;
         syncSettings = syncSettings.copyWith(githubToken: encryptedToken);
         if (legacyPlaintextToken.isNotEmpty) {
           // SharedPreferences 側の平文コピーを削除するため再保存
@@ -305,8 +312,11 @@ class AppStore {
           legacyPlaintextToken,
         );
         if (migrated) {
+          _lastSavedSecureToken = legacyPlaintextToken;
           needsSave = true;
         }
+      } else {
+        _lastSavedSecureToken = '';
       }
     }
 
@@ -336,10 +346,19 @@ class AppStore {
     final tokenToStore = syncSettings.githubToken.trim();
     final ledgerJson = jsonEncode(ledger.toJson());
     return _enqueueWrite(() async {
-      final storedSecurely = await OmniWebViewManager.secureSetSecret(
-        _followSyncTokenSecretKey,
-        tokenToStore,
-      );
+      bool storedSecurely;
+      if (_secureStorageAvailable && _lastSavedSecureToken == tokenToStore) {
+        storedSecurely = true;
+      } else {
+        storedSecurely = await OmniWebViewManager.secureSetSecret(
+          _followSyncTokenSecretKey,
+          tokenToStore,
+        );
+        if (storedSecurely) {
+          _secureStorageAvailable = true;
+          _lastSavedSecureToken = tokenToStore;
+        }
+      }
       final persistedSettings = storedSecurely
           ? syncSettings.copyWith(githubToken: '')
           : syncSettings;
@@ -347,6 +366,29 @@ class AppStore {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString(_followSyncSettingsKey, settingsJson);
       await prefs.setString(_followSyncLedgerKey, ledgerJson);
+    });
+  }
+
+  Future<FollowHistoryStore> loadFollowHistory() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_followHistoryKey);
+    if (raw == null || raw.isEmpty) {
+      return FollowHistoryStore();
+    }
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is Map) {
+        return FollowHistoryStore.fromJson(Map<String, dynamic>.from(decoded));
+      }
+    } catch (_) {}
+    return FollowHistoryStore();
+  }
+
+  Future<void> saveFollowHistory(FollowHistoryStore store) {
+    final encoded = jsonEncode(store.toJson());
+    return _enqueueWrite(() async {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_followHistoryKey, encoded);
     });
   }
 }

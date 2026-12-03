@@ -187,6 +187,13 @@ export interface AccountFilterLiveState {
   autoFetching: boolean;
 }
 
+export interface FollowHistorySummary {
+  totalUniqueTargets: number;
+  totalRecords: number;
+  currentAccountTargets: number;
+  platformCount: number;
+}
+
 export type HeaderAccountScope = 'all' | 'service';
 
 export interface AppSettings {
@@ -205,6 +212,8 @@ export interface AppSettings {
   viewportBottomInset?: number;
   /** フォロー・アンフォロー集計時間（時間単位、1〜168、既定24） */
   followWindowHours?: number;
+  /** 一度フォロー（申請）したユーザーの履歴をアカウント間で共有するか（既定 true） */
+  shareFollowHistoryAcrossAccounts?: boolean;
   /** サービスカタログのカスタム並び順（serviceId の配列） */
   catalogOrder?: string[];
   /** マウスジェスチャー設定 */

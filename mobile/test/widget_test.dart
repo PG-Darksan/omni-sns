@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:omni_sns_mobile/models/follow_history.dart';
 import 'package:omni_sns_mobile/models/gesture_models.dart';
 import 'package:omni_sns_mobile/models/service_models.dart';
 import 'package:omni_sns_mobile/screens/catalog_sheet.dart';
@@ -2736,5 +2737,238 @@ void main() {
 
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump();
+  });
+
+  test('FollowHistoryStore records locked-account attempts, shares vs isolates across accounts, and persists via AppStore', () async {
+    SharedPreferences.setMockInitialValues({});
+    final store = AppStore();
+    final hist = FollowHistoryStore();
+
+    expect(
+      detectFollowHistoryPlatformKeyFromUrl('https://www.instagram.com/alice/'),
+      'instagram',
+    );
+    expect(
+      detectFollowHistoryPlatformKeyFromUrl('https://www.threads.net/@bob'),
+      'threads',
+    );
+    expect(
+      detectFollowHistoryPlatformKeyFromUrl('https://misskey.io/@carol'),
+      'host:misskey.io',
+    );
+    expect(
+      detectFollowHistoryPlatformKeyFromUrl('https://accounts.google.com/'),
+      isNull,
+    );
+
+    final changed = hist.recordTargets(
+      platformKey: 'instagram',
+      actorId: 'ig-main',
+      targets: const [
+        FollowHistoryTargetInput(handle: '@Locked_User', status: 'r', force: true),
+        FollowHistoryTargetInput(handle: 'followed_one', status: 'f'),
+      ],
+      nowSecs: 1700000100,
+    );
+    expect(changed.length, 2);
+
+    final labels = {'ig-main': '@main_acc', 'ig-sub': '@sub_acc'};
+
+    // Sharing ON: ig-sub sees ig-main's targets under "other" with account label
+    final sharedSnap = hist.buildJsSnapshot(
+      platformKey: 'instagram',
+      viewerActorId: 'ig-sub',
+      shareAcrossAccounts: true,
+      actorLabels: labels,
+    );
+    expect(sharedSnap['shared'], isTrue);
+    expect((sharedSnap['self'] as Map).isEmpty, isTrue);
+    final otherMap = sharedSnap['other'] as Map<String, dynamic>;
+    expect(otherMap.containsKey('locked_user'), isTrue);
+    expect((otherMap['locked_user'] as List)[1], 'r');
+    expect((otherMap['locked_user'] as List)[2], ['@main_acc']);
+
+    // Sharing OFF: ig-sub sees strictly nothing from ig-main
+    final isolatedSnap = hist.buildJsSnapshot(
+      platformKey: 'instagram',
+      viewerActorId: 'ig-sub',
+      shareAcrossAccounts: false,
+      actorLabels: labels,
+    );
+    expect(isolatedSnap['shared'], isFalse);
+    expect((isolatedSnap['other'] as Map).isEmpty, isTrue);
+
+    // Delta respects shareAcrossAccounts
+    expect(
+      hist.buildJsDeltaForViewer(
+        platformKey: 'instagram',
+        sourceActorId: 'ig-main',
+        viewerActorId: 'ig-sub',
+        shareAcrossAccounts: false,
+        changedHandles: changed,
+        actorLabels: labels,
+      ),
+      isNull,
+    );
+    final sharedDelta = hist.buildJsDeltaForViewer(
+      platformKey: 'instagram',
+      sourceActorId: 'ig-main',
+      viewerActorId: 'ig-sub',
+      shareAcrossAccounts: true,
+      changedHandles: changed,
+      actorLabels: labels,
+    );
+    expect(sharedDelta, isNotNull);
+    expect((sharedDelta!['other'] as Map).containsKey('locked_user'), isTrue);
+
+    // Persist roundtrip through AppStore
+    await store.saveFollowHistory(hist);
+    final reloaded = await store.loadFollowHistory();
+    final sum = reloaded.summary(currentActorId: 'ig-main');
+    expect(sum.totalUniqueTargets, 2);
+    expect(sum.currentAccountTargets, 2);
+    expect(sum.platformCount, 1);
+
+    // Clear single actor vs all
+    reloaded.recordTargets(
+      platformKey: 'instagram',
+      actorId: 'ig-sub',
+      targets: const [FollowHistoryTargetInput(handle: 'sub_only', status: 'f')],
+      nowSecs: 1700000200,
+    );
+    expect(reloaded.clearActor('ig-main'), 2);
+    expect(reloaded.summary(currentActorId: 'ig-main').currentAccountTargets, 0);
+    expect(reloaded.summary(currentActorId: 'ig-sub').currentAccountTargets, 1);
+    expect(reloaded.clearAll(), 1);
+    expect(reloaded.summary().totalRecords, 0);
+  });
+
+  test('AppSettings.shareFollowHistoryAcrossAccounts roundtrips JSON and OmniWebViewController dispatches follow history events', () async {
+    const def = AppSettings();
+    expect(def.shareFollowHistoryAcrossAccounts, isTrue);
+    final disabled = def.copyWith(shareFollowHistoryAcrossAccounts: false);
+    final rt = AppSettings.fromJson(disabled.toJson());
+    expect(rt.shareFollowHistoryAcrossAccounts, isFalse);
+
+    const ch = MethodChannel('com.pgdarksan.omnisns/webview_144');
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(ch, (_) async => null);
+    addTearDown(() {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(ch, null);
+    });
+
+    final gets = <String>[];
+    final records = <(String, String)>[];
+    final ctrl = OmniWebViewController(
+      initialUrl: 'https://www.instagram.com/',
+      profileName: 'omnisns_ig',
+      userAgent: buildMobileUserAgent(),
+      onFollowHistoryGet: (url) => gets.add(url),
+      onFollowHistoryRecord: (url, payload) => records.add((url, payload)),
+    );
+    ctrl.attachPlatformView(144);
+
+    final codec = const StandardMethodCodec();
+    Future<void> sendNative(String method, Map<String, dynamic> args) async {
+      final c = Completer<void>();
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .handlePlatformMessage(
+        ch.name,
+        codec.encodeMethodCall(MethodCall(method, args)),
+        (_) => c.complete(),
+      );
+      await c.future;
+    }
+
+    await sendNative('onFollowHistoryGet', {'url': 'https://www.instagram.com/u/'});
+    await sendNative('onFollowHistoryRecord', {
+      'url': 'https://www.instagram.com/u/',
+      'payload': '{"platform":"instagram","targets":[{"handle":"alice","s":"r"}]}',
+    });
+
+    expect(gets, ['https://www.instagram.com/u/']);
+    expect(records.length, 1);
+    expect(records.first.$1, 'https://www.instagram.com/u/');
+    expect(records.first.$2, contains('"alice"'));
+    ctrl.dispose();
+  });
+
+  test('JevService SSRF URL guard and API key validator block unsafe inputs', () {
+    expect(
+      JevService.isSafePublicAvatarUrl(
+        'https://scontent.cdninstagram.com/v/avatar.jpg',
+      ),
+      isTrue,
+    );
+    for (final bad in const [
+      'http://localhost/avatar.jpg',
+      'https://127.0.0.1/avatar.jpg',
+      'https://169.254.169.254/latest/meta-data/',
+      'https://10.0.0.1/private.png',
+      'https://192.168.1.1/lan.png',
+      'https://172.16.0.1/corp.png',
+      'https://[::1]/loop.png',
+      'https://user:pass@cdn.example.com/a.jpg',
+      'https://printer.local/a.jpg',
+      'file:///etc/passwd',
+    ]) {
+      expect(JevService.isSafePublicAvatarUrl(bad), isFalse, reason: bad);
+    }
+
+    expect(JevService.isValidApiKey('ts_live_abc123_XYZ'), isTrue);
+    expect(JevService.isValidApiKey(''), isFalse);
+    expect(JevService.isValidApiKey('abc\r\nX-Injected: 1'), isFalse);
+    expect(JevService.isValidApiKey('has space'), isFalse);
+  });
+
+  testWidgets('SettingsScreen toggles shareFollowHistoryAcrossAccounts and refreshes live summaries', (tester) async {
+    var afSummary = 'OFF · 初期状態';
+    AppSettings? popped;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (ctx) => Scaffold(
+            body: ElevatedButton(
+              onPressed: () async {
+                popped = await Navigator.of(ctx).push<AppSettings>(
+                  MaterialPageRoute(
+                    builder: (_) => SettingsScreen(
+                      settings: const AppSettings(),
+                      onClearAllCookies: () async {},
+                      getAccountFilterSummary: () => afSummary,
+                      onOpenAccountFilterSettings: () async {
+                        afSummary = 'ON · フォロー 100人以上';
+                      },
+                      getFollowHistorySummary: () => '記録: 3人',
+                    ),
+                  ),
+                );
+              },
+              child: const Text('open'),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('OFF · 初期状態'), findsOneWidget);
+    // Tap account filter item -> live summary should refresh immediately upon return
+    await tester.tap(find.text('アカウント条件フィルタ（F / FW）'));
+    await tester.pumpAndSettle();
+    expect(find.text('ON · フォロー 100人以上'), findsOneWidget);
+
+    // Toggle cross-account sharing OFF and save
+    await tester.tap(find.text('一度フォローしたユーザー履歴をアカウント間で共有'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('保存'));
+    await tester.pumpAndSettle();
+
+    expect(popped, isNotNull);
+    expect(popped!.shareFollowHistoryAcrossAccounts, isFalse);
   });
 }

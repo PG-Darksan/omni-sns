@@ -314,6 +314,7 @@ pub fn create_default_settings() -> AppSettings {
         header_account_scope: "all".to_string(),
         viewport_bottom_inset: DEFAULT_VIEWPORT_BOTTOM_INSET,
         follow_window_hours: DEFAULT_FOLLOW_WINDOW_HOURS,
+        share_follow_history_across_accounts: true,
         catalog_order: Vec::new(),
         gesture: GestureSettings::default(),
         follow_sync: FollowSyncSettings {
@@ -416,6 +417,7 @@ struct RawSettings {
     header_account_scope: Option<String>,
     viewport_bottom_inset: Option<u32>,
     follow_window_hours: Option<u32>,
+    share_follow_history_across_accounts: Option<bool>,
     catalog_order: Option<Vec<String>>,
     gesture: Option<GestureSettings>,
     follow_sync: Option<FollowSyncSettings>,
@@ -710,6 +712,9 @@ impl ConfigStore {
                 settings.follow_window_hours =
                     fwh.clamp(MIN_FOLLOW_WINDOW_HOURS, MAX_FOLLOW_WINDOW_HOURS);
             }
+            if let Some(share) = rs.share_follow_history_across_accounts {
+                settings.share_follow_history_across_accounts = share;
+            }
             if let Some(co) = rs.catalog_order {
                 settings.catalog_order = sanitize_catalog_order(co);
             }
@@ -734,16 +739,18 @@ impl ConfigStore {
         let mut migrated = false;
         #[cfg(windows)]
         {
-            if let Some(enc) = settings.follow_sync.github_token_encrypted.take() {
-                if let Some(decrypted) = crate::platform_win::dpapi_unprotect_secret(&enc) {
+            if let Some(enc) = settings.follow_sync.github_token_encrypted.as_deref() {
+                if let Some(decrypted) = crate::platform_win::dpapi_unprotect_secret(enc) {
                     if !decrypted.trim().is_empty() {
                         if !settings.follow_sync.github_token.trim().is_empty() {
                             // 平文コピーが残っている場合は暗号化版のみに統一して再保存
                             migrated = true;
                         }
                         settings.follow_sync.github_token = decrypted;
+                        settings.follow_sync.github_token_encrypted = None;
                     }
                 }
+                // 復号に一時失敗した場合は github_token_encrypted をそのまま保持し、次回保存で消失させない
             } else if !settings.follow_sync.github_token.trim().is_empty() {
                 // 旧バージョンの平文 PAT を Windows DPAPI 暗号化形式へ自動移行する
                 migrated = true;
@@ -893,14 +900,13 @@ impl ConfigStore {
             let raw_token = disk_data.settings.follow_sync.github_token.trim().to_string();
             if raw_token.is_empty() {
                 disk_data.settings.follow_sync.github_token.clear();
-                disk_data.settings.follow_sync.github_token_encrypted = None;
+                // 起動時の DPAPI 復号失敗で退避中の暗号化トークンは消さずにそのまま保持する
             } else if let Some(enc) = crate::platform_win::dpapi_protect_secret(&raw_token) {
                 disk_data.settings.follow_sync.github_token.clear();
                 disk_data.settings.follow_sync.github_token_encrypted = Some(enc);
             } else {
                 // DPAPI 暗号化に失敗した場合、平文 PAT を誤ってディスクへ書き出さない
                 disk_data.settings.follow_sync.github_token.clear();
-                disk_data.settings.follow_sync.github_token_encrypted = None;
             }
             serde_json::to_string_pretty(&disk_data)
                 .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?
@@ -985,6 +991,29 @@ impl ConfigStore {
             window_hours,
         );
         cfg
+    }
+
+    /// シェル UI 向け IPC ペイロード用に、`follow_ledger` の巨大コピーを省いた projected AppConfig を返す。
+    pub fn get_config_for_ipc(&self) -> AppConfig {
+        let today = local_today_ymd();
+        let now_secs = now_unix_secs();
+        let window_hours = self.config.settings.follow_window_hours;
+        let mut instances = self.config.instances.clone();
+        project_ledger_to_instances_inner(
+            &mut instances,
+            &self.config.follow_ledger,
+            &today,
+            now_secs,
+            window_hours,
+        );
+        AppConfig {
+            version: self.config.version,
+            settings: self.config.settings.clone(),
+            instances,
+            archived_instances: self.config.archived_instances.clone(),
+            window_bounds: self.config.window_bounds.clone(),
+            follow_ledger: FollowSyncLedger::default(),
+        }
     }
 
     pub fn get_instances(&self) -> Vec<ServiceInstance> {
@@ -1492,6 +1521,9 @@ impl ConfigStore {
                 now_secs,
                 window_hours,
             );
+        }
+        if let Some(share) = patch.share_follow_history_across_accounts {
+            self.config.settings.share_follow_history_across_accounts = share;
         }
         if let Some(co) = patch.catalog_order {
             self.config.settings.catalog_order = sanitize_catalog_order(co);
@@ -2281,7 +2313,11 @@ impl ConfigStore {
         patch: UpdateFollowSyncPatch,
     ) -> FollowSyncSettings {
         if let Some(token) = patch.github_token {
-            self.config.settings.follow_sync.github_token = token.trim().to_string();
+            let trimmed = token.trim().to_string();
+            if trimmed.is_empty() {
+                self.config.settings.follow_sync.github_token_encrypted = None;
+            }
+            self.config.settings.follow_sync.github_token = trimmed;
         }
         if let Some(gist_id) = patch.gist_id {
             self.config.settings.follow_sync.gist_id = gist_id.trim().to_string();
@@ -2290,24 +2326,45 @@ impl ConfigStore {
         self.config.settings.follow_sync.clone()
     }
 
+    #[allow(dead_code)]
     pub fn set_follow_sync_status(
         &mut self,
         gist_id: Option<String>,
         status: String,
         synced_at: Option<u64>,
     ) -> FollowSyncSettings {
+        self.set_follow_sync_status_with_persist(gist_id, status, synced_at, true)
+            .0
+    }
+
+    /// 同期ステータスを更新し、`(更新後の設定, 実質変化があったか)` を返す。
+    /// `force_persist` が false の場合、Gist ID・ステータス文字列に変化がなければディスク書き込みを省略する。
+    pub fn set_follow_sync_status_with_persist(
+        &mut self,
+        gist_id: Option<String>,
+        status: String,
+        synced_at: Option<u64>,
+        force_persist: bool,
+    ) -> (FollowSyncSettings, bool) {
+        let mut meaningful_change = false;
         if let Some(id) = gist_id {
             let trimmed = id.trim();
-            if !trimmed.is_empty() {
+            if !trimmed.is_empty() && self.config.settings.follow_sync.gist_id != trimmed {
                 self.config.settings.follow_sync.gist_id = trimmed.to_string();
+                meaningful_change = true;
             }
         }
         if let Some(ts) = synced_at {
             self.config.settings.follow_sync.last_sync_at = Some(ts);
         }
-        self.config.settings.follow_sync.last_sync_status = Some(status);
-        self.persist();
-        self.config.settings.follow_sync.clone()
+        if self.config.settings.follow_sync.last_sync_status.as_deref() != Some(status.as_str()) {
+            self.config.settings.follow_sync.last_sync_status = Some(status);
+            meaningful_change = true;
+        }
+        if force_persist || meaningful_change {
+            self.persist();
+        }
+        (self.config.settings.follow_sync.clone(), meaningful_change)
     }
 
     pub fn update_saved_tabs(
@@ -3185,6 +3242,49 @@ mod tests {
                 ig2.instance_id,
             ]
         );
+
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn share_follow_history_setting_ipc_config_and_noop_sync_status() {
+        let tmp_dir =
+            std::env::temp_dir().join(format!("omnisns-rust-fhist-{}", next_short_hex_id()));
+        fs::create_dir_all(&tmp_dir).unwrap();
+        let config_path = tmp_dir.join("config.json");
+
+        let mut store = ConfigStore::new(config_path.clone());
+        assert!(store.get_settings().share_follow_history_across_accounts);
+
+        store.update_settings(UpdateSettingsPatch {
+            share_follow_history_across_accounts: Some(false),
+            ..Default::default()
+        });
+        assert!(!store.get_settings().share_follow_history_across_accounts);
+
+        let reloaded = ConfigStore::new(config_path);
+        assert!(!reloaded.get_settings().share_follow_history_across_accounts);
+
+        // get_config_for_ipc omits follow_ledger in JSON payload
+        let ipc_cfg = store.get_config_for_ipc();
+        let serialized = serde_json::to_string(&ipc_cfg).unwrap();
+        assert!(!serialized.contains("followLedger"));
+
+        // set_follow_sync_status_with_persist skips disk write when gistId & status are unchanged
+        let (_, changed1) = store.set_follow_sync_status_with_persist(
+            Some("abc123def456".to_string()),
+            "クラウド同期完了".to_string(),
+            Some(1_700_000_000),
+            false,
+        );
+        assert!(changed1);
+        let (_, changed2) = store.set_follow_sync_status_with_persist(
+            Some("abc123def456".to_string()),
+            "クラウド同期完了".to_string(),
+            Some(1_700_000_060),
+            false,
+        );
+        assert!(!changed2);
 
         let _ = fs::remove_dir_all(&tmp_dir);
     }

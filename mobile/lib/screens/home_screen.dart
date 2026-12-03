@@ -4,6 +4,7 @@ import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
+import '../models/follow_history.dart';
 import '../models/gesture_models.dart';
 import '../models/service_models.dart';
 import '../services/app_store.dart';
@@ -128,6 +129,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   AppSettings _settings = const AppSettings();
   FollowSyncSettings _followSyncSettings = const FollowSyncSettings();
   FollowSyncLedger _followLedger = FollowSyncLedger();
+  FollowHistoryStore _followHistory = FollowHistoryStore();
+  Timer? _followHistorySaveTimer;
   Timer? _cloudSyncDebounce;
   Timer? _cloudSyncPeriodic;
   Timer? _followWindowRefreshTimer;
@@ -161,6 +164,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   Timer? _headerDockLongPressTimer;
   bool _headerDockLongPressFired = false;
 
+  List<_ServiceGroup>? _cachedServiceGroups;
+  List<ServiceInstance> _cachedServiceGroupsSource = const [];
+  int _cachedServiceGroupsCatalogLen = -1;
+
   @override
   void initState() {
     super.initState();
@@ -179,6 +186,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (state == AppLifecycleState.resumed) {
       // バックグラウンド中に Android LMK で終了したアクティブタブを復帰時に自動再構築する
       _syncActiveWebViews(forceNotifyActive: true);
+    } else if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.detached) {
+      _flushFollowHistoryIfDirty();
     }
   }
 
@@ -222,6 +233,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     _jev.removeListener(_onJevChanged);
     _jev.dispose();
+    _followHistorySaveTimer?.cancel();
+    _followHistorySaveTimer = null;
+    _flushFollowHistoryIfDirty();
     _cloudSyncDebounce?.cancel();
     _cloudSyncPeriodic?.cancel();
     _followWindowRefreshTimer?.cancel();
@@ -251,6 +265,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           await widget.store.loadArchivedInstances(loadedInstances);
       final (followSyncSettings, followLedger) =
           await widget.store.loadFollowSyncState();
+      final followHistory = await widget.store.loadFollowHistory();
       final today = formatLocalYmd(DateTime.now());
       final (instances, _) = projectLedgerToInstances(
         loadedInstances,
@@ -277,6 +292,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         _archivedInstances = archivedInstances;
         _followSyncSettings = followSyncSettings;
         _followLedger = followLedger;
+        _followHistory = followHistory;
         _multiProfileSupported = multiProfile;
         _initialized = true;
       });
@@ -300,6 +316,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   List<ServiceInstance> get _visibleInstances => _instances;
 
+  void _reindexInstances() {
+    for (var i = 0; i < _instances.length; i++) {
+      if (_instances[i].order != i) {
+        _instances[i] = _instances[i].copyWith(order: i);
+      }
+    }
+  }
+
   CatalogService? _catalogServiceFor(String serviceId) {
     if (serviceId == 'custom') return null;
     for (final svc in _catalog) {
@@ -309,6 +333,20 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   List<_ServiceGroup> get _serviceGroups {
+    final cached = _cachedServiceGroups;
+    if (cached != null &&
+        _cachedServiceGroupsCatalogLen == _catalog.length &&
+        _cachedServiceGroupsSource.length == _instances.length) {
+      var same = true;
+      for (var i = 0; i < _instances.length; i++) {
+        if (!identical(_cachedServiceGroupsSource[i], _instances[i])) {
+          same = false;
+          break;
+        }
+      }
+      if (same) return cached;
+    }
+
     final groups = <_ServiceGroup>[];
     final indexMap = <String, int>{};
     for (final inst in _instances) {
@@ -333,6 +371,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         );
       }
     }
+    _cachedServiceGroups = groups;
+    _cachedServiceGroupsSource = List<ServiceInstance>.of(_instances);
+    _cachedServiceGroupsCatalogLen = _catalog.length;
     return groups;
   }
 
@@ -616,6 +657,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     setState(() {
       _archivedInstances.removeAt(idx);
       _instances.insert(insertAt, inst);
+      _reindexInstances();
       _runtimeMap[inst.instanceId] = TabRuntimeState(
         currentUrl: inst.url,
         title: inst.name,
@@ -894,6 +936,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           autoFetching: autoFetching,
         );
       },
+      onFollowHistoryGet: (url) {
+        final actorId = _resolveFollowHistoryActorId(instance.instanceId, url);
+        _pushFollowHistoryToController(controller, actorId, url);
+      },
+      onFollowHistoryRecord: (url, payloadJson) {
+        final actorId = _resolveFollowHistoryActorId(instance.instanceId, url);
+        _handleFollowHistoryRecord(actorId, url, payloadJson);
+      },
     );
 
     _controllers[instance.instanceId] = controller;
@@ -1047,6 +1097,258 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         _pushAccountFilterConfigToController(tab.controller);
       }
     }
+  }
+
+  bool _followHistoryDirty = false;
+
+  void _scheduleFollowHistorySave() {
+    _followHistoryDirty = true;
+    _followHistorySaveTimer?.cancel();
+    _followHistorySaveTimer = Timer(const Duration(seconds: 2), () {
+      _followHistorySaveTimer = null;
+      _flushFollowHistoryIfDirty();
+    });
+  }
+
+  void _flushFollowHistoryIfDirty() {
+    if (!_followHistoryDirty) return;
+    _followHistoryDirty = false;
+    unawaited(widget.store.saveFollowHistory(_followHistory));
+  }
+
+  Map<String, String> _buildFollowHistoryActorLabels() {
+    final labels = <String, String>{};
+    for (final grp in _serviceGroups) {
+      for (var i = 0; i < grp.accounts.length; i++) {
+        final inst = grp.accounts[i];
+        final handle = inst.detectedHandle?.trim();
+        if (handle != null && handle.isNotEmpty) {
+          labels[inst.instanceId] = '@$handle';
+        } else {
+          final accLbl = accountDisplayLabel(
+            inst,
+            i,
+            baseServiceName: grp.displayName,
+          );
+          labels[inst.instanceId] =
+              accLbl.isNotEmpty ? accLbl : inst.name;
+        }
+      }
+    }
+    for (final arch in _archivedInstances) {
+      final inst = arch.instance;
+      if (labels.containsKey(inst.instanceId)) continue;
+      final handle = inst.detectedHandle?.trim();
+      if (handle != null && handle.isNotEmpty) {
+        labels[inst.instanceId] = '@$handle';
+      } else {
+        final lbl = inst.accountLabel?.trim();
+        labels[inst.instanceId] =
+            (lbl != null && lbl.isNotEmpty) ? lbl : inst.name;
+      }
+    }
+    return labels;
+  }
+
+  String _resolveFollowHistoryActorId(String sourceInstanceId, String pageUrl) {
+    final src = _instances.cast<ServiceInstance?>().firstWhere(
+          (i) => i?.instanceId == sourceInstanceId,
+          orElse: () => null,
+        );
+    if (src == null) return sourceInstanceId;
+    final resolved = _resolveCounterTarget(src, overrideUrl: pageUrl);
+    return resolved.target?.instanceId ?? sourceInstanceId;
+  }
+
+  void _pushFollowHistoryToController(
+    OmniWebViewController ctrl,
+    String viewerActorId,
+    String pageUrl, {
+    bool cleared = false,
+  }) {
+    if (ctrl.isDisposed) return;
+    final platformKey = detectFollowHistoryPlatformKeyFromUrl(pageUrl);
+    if (platformKey == null) return;
+    final snapshot = _followHistory.buildJsSnapshot(
+      platformKey: platformKey,
+      viewerActorId: viewerActorId,
+      shareAcrossAccounts: _settings.shareFollowHistoryAcrossAccounts,
+      actorLabels: _buildFollowHistoryActorLabels(),
+      cleared: cleared,
+    );
+    unawaited(
+      ctrl.evaluateJavascript(
+        'window.__omniFollowHistoryApply && window.__omniFollowHistoryApply(${jsonEncode(snapshot)});',
+      ),
+    );
+  }
+
+  void _syncFollowHistoryToAllControllers({bool cleared = false}) {
+    final labels = _buildFollowHistoryActorLabels();
+    final share = _settings.shareFollowHistoryAcrossAccounts;
+    void pushFor(
+      OmniWebViewController ctrl,
+      String instanceId,
+      String pageUrl,
+    ) {
+      if (ctrl.isDisposed) return;
+      final pkey = detectFollowHistoryPlatformKeyFromUrl(pageUrl);
+      if (pkey == null) return;
+      final actorId = _resolveFollowHistoryActorId(instanceId, pageUrl);
+      final snapshot = _followHistory.buildJsSnapshot(
+        platformKey: pkey,
+        viewerActorId: actorId,
+        shareAcrossAccounts: share,
+        actorLabels: labels,
+        cleared: cleared,
+      );
+      unawaited(
+        ctrl.evaluateJavascript(
+          'window.__omniFollowHistoryApply && window.__omniFollowHistoryApply(${jsonEncode(snapshot)});',
+        ),
+      );
+    }
+
+    for (final entry in _controllers.entries) {
+      final inst = _instances.cast<ServiceInstance?>().firstWhere(
+            (i) => i?.instanceId == entry.key,
+            orElse: () => null,
+          );
+      final url = _runtimeMap[entry.key]?.currentUrl ?? inst?.url ?? '';
+      pushFor(entry.value, entry.key, url);
+    }
+    for (final entry in _extraTabs.entries) {
+      for (final tab in entry.value) {
+        pushFor(tab.controller, entry.key, tab.runtime.currentUrl);
+      }
+    }
+  }
+
+  void _handleFollowHistoryRecord(
+    String sourceActorId,
+    String pageUrl,
+    String payloadJson,
+  ) {
+    dynamic decoded;
+    try {
+      decoded = jsonDecode(payloadJson);
+    } catch (_) {
+      return;
+    }
+    if (decoded is! Map) return;
+    final rawTargets = decoded['targets'];
+    if (rawTargets is! List || rawTargets.isEmpty) return;
+
+    final rawPlatform = (decoded['platform'] as String?) ?? '';
+    final platformKey = detectFollowHistoryPlatformKeyFromUrl(pageUrl) ??
+        normalizeFollowHistoryPlatformKey(rawPlatform);
+    if (platformKey == null) return;
+
+    final inputs = <FollowHistoryTargetInput>[];
+    for (final item in rawTargets.take(64)) {
+      if (item is! Map) continue;
+      final handle = item['handle'] as String?;
+      if (handle == null || handle.trim().isEmpty) continue;
+      inputs.add(
+        FollowHistoryTargetInput(
+          handle: handle,
+          ts: (item['ts'] as num?)?.toInt(),
+          status: (item['status'] ?? item['s']) as String?,
+          force: item['force'] == true,
+        ),
+      );
+    }
+    if (inputs.isEmpty) return;
+
+    final changed = _followHistory.recordTargets(
+      platformKey: platformKey,
+      actorId: sourceActorId,
+      targets: inputs,
+    );
+    if (changed.isEmpty) return;
+    _scheduleFollowHistorySave();
+
+    final labels = _buildFollowHistoryActorLabels();
+    final share = _settings.shareFollowHistoryAcrossAccounts;
+    void broadcastTo(
+      OmniWebViewController ctrl,
+      String instanceId,
+      String tabUrl,
+    ) {
+      if (ctrl.isDisposed) return;
+      final tabPlatform = detectFollowHistoryPlatformKeyFromUrl(tabUrl);
+      if (tabPlatform != platformKey) return;
+      final viewerActorId = _resolveFollowHistoryActorId(instanceId, tabUrl);
+      final delta = _followHistory.buildJsDeltaForViewer(
+        platformKey: platformKey,
+        sourceActorId: sourceActorId,
+        viewerActorId: viewerActorId,
+        shareAcrossAccounts: share,
+        changedHandles: changed,
+        actorLabels: labels,
+      );
+      if (delta == null) return;
+      unawaited(
+        ctrl.evaluateJavascript(
+          'window.__omniFollowHistoryDelta && window.__omniFollowHistoryDelta(${jsonEncode(delta)});',
+        ),
+      );
+    }
+
+    for (final entry in _controllers.entries) {
+      final inst = _instances.cast<ServiceInstance?>().firstWhere(
+            (i) => i?.instanceId == entry.key,
+            orElse: () => null,
+          );
+      final url = _runtimeMap[entry.key]?.currentUrl ?? inst?.url ?? '';
+      broadcastTo(entry.value, entry.key, url);
+    }
+    for (final entry in _extraTabs.entries) {
+      for (final tab in entry.value) {
+        broadcastTo(tab.controller, entry.key, tab.runtime.currentUrl);
+      }
+    }
+  }
+
+  String _followHistorySummaryText({String? instanceId}) {
+    final s = _followHistory.summary(currentActorId: instanceId);
+    if (s.totalUniqueTargets <= 0) {
+      return '記録なし（フォロー／鍵垢への申請で自動記録）';
+    }
+    if (instanceId != null) {
+      return 'このアカウント: ${s.currentAccountTargets}人 · 全アカウント合計: ${s.totalUniqueTargets}人';
+    }
+    return '記録: ${s.totalUniqueTargets}人（全アカウント延べ ${s.totalRecords}件）';
+  }
+
+  Future<void> _updateShareFollowHistoryAcrossAccounts(bool share) async {
+    if (_settings.shareFollowHistoryAcrossAccounts == share) return;
+    setState(() {
+      _settings = _settings.copyWith(shareFollowHistoryAcrossAccounts: share);
+    });
+    _syncFollowHistoryToAllControllers();
+    await _persist();
+    if (mounted) {
+      _showSnack(
+        share
+            ? '一度フォローしたユーザー履歴をアカウント間で共有します'
+            : 'フォロー履歴をアカウントごとに分離しました',
+      );
+    }
+  }
+
+  Future<void> _clearFollowHistory({String? instanceId}) async {
+    _followHistorySaveTimer?.cancel();
+    _followHistorySaveTimer = null;
+    if (instanceId != null) {
+      _followHistory.clearActor(instanceId);
+    } else {
+      _followHistory.clearAll();
+    }
+    _followHistoryDirty = false;
+    await widget.store.saveFollowHistory(_followHistory);
+    _syncFollowHistoryToAllControllers(cleared: true);
+    if (mounted) setState(() {});
   }
 
   Future<void> _updateAccountFilterSettings(
@@ -1253,8 +1555,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           overrideUrl: subTab.runtime.currentUrl,
         );
         if (verifiedService == null) return;
-        final resolved =
-            _resolveCounterTarget(src, explicitService: verifiedService);
+        final resolved = _resolveCounterTarget(
+          src,
+          explicitService: verifiedService,
+          overrideUrl: subTab.runtime.currentUrl,
+        );
         if (resolved.target != null) {
           _adjustFollowCount(resolved.target!.instanceId, 1);
         }
@@ -1272,8 +1577,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           overrideUrl: subTab.runtime.currentUrl,
         );
         if (verifiedService == null) return;
-        final resolved =
-            _resolveCounterTarget(src, explicitService: verifiedService);
+        final resolved = _resolveCounterTarget(
+          src,
+          explicitService: verifiedService,
+          overrideUrl: subTab.runtime.currentUrl,
+        );
         if (resolved.target != null) {
           _adjustUnfollowCount(resolved.target!.instanceId, 1);
         }
@@ -1293,10 +1601,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         if (verifiedService == null) return;
         final normHandle = normalizeAccountHandle(handle);
         if (normHandle == null) return;
+        if (verifiedService != src.serviceId) {
+          _crossSiteIdentities[src.instanceId] =
+              (service: verifiedService, handle: normHandle);
+        }
         final resolved = _resolveCounterTarget(
           src,
           explicitService: verifiedService,
           handleHint: normHandle,
+          overrideUrl: subTab.runtime.currentUrl,
         );
         if (resolved.target != null) {
           _handleAccountIdentity(
@@ -1340,6 +1653,16 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           pending: pending,
           autoFetching: autoFetching,
         );
+      },
+      onFollowHistoryGet: (url) {
+        final effUrl = url.isNotEmpty ? url : subTab.runtime.currentUrl;
+        final actorId = _resolveFollowHistoryActorId(instance.instanceId, effUrl);
+        _pushFollowHistoryToController(ctrl, actorId, effUrl);
+      },
+      onFollowHistoryRecord: (url, payloadJson) {
+        final effUrl = url.isNotEmpty ? url : subTab.runtime.currentUrl;
+        final actorId = _resolveFollowHistoryActorId(instance.instanceId, effUrl);
+        _handleFollowHistoryRecord(actorId, effUrl, payloadJson);
       },
     );
 
@@ -1858,38 +2181,58 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       if (_followSyncConfigGen != configGen) {
         return '同期設定が変更されたため前回の同期結果を破棄しました';
       }
-      _followLedger.mergeFrom(res.mergedLedger, today);
-      final (projected, _) = projectLedgerToInstances(
+      final ledgerChanged = _followLedger.mergeFrom(res.mergedLedger, today);
+      final (projected, instancesChanged) = projectLedgerToInstances(
         _instances,
         _followLedger,
         today,
         windowHours: _settings.followWindowHours,
       );
+      final gistChanged = res.gistId.trim().isNotEmpty &&
+          res.gistId.trim() != _followSyncSettings.gistId.trim();
+      final statusChanged =
+          _followSyncSettings.lastSyncStatus != 'クラウド同期完了';
+      final meaningfulChange =
+          ledgerChanged || instancesChanged || gistChanged || statusChanged;
       if (mounted) {
-        setState(() {
-          _instances = projected;
+        if (!silent || meaningfulChange) {
+          setState(() {
+            if (instancesChanged) {
+              _instances = projected;
+            }
+            _followSyncSettings = _followSyncSettings.copyWith(
+              gistId: res.gistId,
+              lastSyncAt: nowUnixSecs(),
+              lastSyncStatus: 'クラウド同期完了',
+            );
+          });
+        } else {
           _followSyncSettings = _followSyncSettings.copyWith(
-            gistId: res.gistId,
             lastSyncAt: nowUnixSecs(),
-            lastSyncStatus: 'クラウド同期完了',
           );
-        });
+        }
       }
-      await _persistAllWithFollowSync();
+      if (!silent || meaningfulChange) {
+        await _persistAllWithFollowSync();
+      }
       return 'クラウド同期完了';
     } catch (e) {
       final errText = formatSafeSyncError(e);
+      final nextStatus = '同期エラー: $errText';
       if (mounted && _followSyncConfigGen == configGen) {
-        setState(() {
-          _followSyncSettings = _followSyncSettings.copyWith(
-            lastSyncStatus: '同期エラー: $errText',
-          );
-        });
-        await widget.store
-            .saveFollowSyncState(_followSyncSettings, _followLedger);
+        final statusChanged = _followSyncSettings.lastSyncStatus != nextStatus;
+        if (!silent || statusChanged) {
+          setState(() {
+            _followSyncSettings = _followSyncSettings.copyWith(
+              lastSyncStatus: nextStatus,
+            );
+          });
+          await widget.store
+              .saveFollowSyncState(_followSyncSettings, _followLedger);
+        }
       }
       if (!silent) throw SyncUserException(errText);
-      return '同期エラー: $errText';
+      return nextStatus;
     }
   }
 
@@ -1901,12 +2244,18 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     ServiceInstance source, {
     String? explicitService,
     String? handleHint,
+    String? overrideUrl,
   }) {
-    final rt = _runtimeMap[source.instanceId];
+    final activeExtra = _activeExtraTabFor(source.instanceId);
+    final effectiveUrl = (overrideUrl != null && overrideUrl.isNotEmpty)
+        ? overrideUrl
+        : (activeExtra != null && activeExtra.runtime.currentUrl.isNotEmpty
+            ? activeExtra.runtime.currentUrl
+            : _runtimeMap[source.instanceId]?.currentUrl);
     final normExplicit = explicitService?.trim().toLowerCase();
     final effectiveService = (normExplicit != null && normExplicit.isNotEmpty)
         ? normExplicit
-        : (detectPlatformServiceFromUrl(rt?.currentUrl) ?? source.serviceId);
+        : (detectPlatformServiceFromUrl(effectiveUrl) ?? source.serviceId);
     final isCrossSite = effectiveService != source.serviceId;
     final crossHint = _crossSiteIdentities[source.instanceId];
     final effectiveHandleHint = handleHint ??
@@ -1916,7 +2265,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final target = resolveCounterTargetInstance(
       source: source,
       instances: _instances,
-      currentUrl: rt?.currentUrl,
+      currentUrl: effectiveUrl,
       explicitService: effectiveService,
       handleHint: effectiveHandleHint,
       lastActiveByGroup: _lastActiveByGroup,
@@ -1967,6 +2316,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       nextInst = nextInst.copyWith(
         detectedHandle: norm,
         clearSnsStats: switchedAccount,
+        clearFollowResetTimes: switchedAccount,
+        clearUnfollowResetTimes: switchedAccount,
         followCountToday: switchedAccount ? 0 : null,
         followCountTotal: switchedAccount ? 0 : null,
         unfollowCountToday: switchedAccount ? 0 : null,
@@ -2113,6 +2464,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           clearDetectedHandle: true,
           clearAccountLabel: clearAutoLabel,
           clearSnsStats: true,
+          clearFollowResetTimes: true,
+          clearUnfollowResetTimes: true,
           followCountToday: 0,
           followCountTotal: 0,
           unfollowCountToday: 0,
@@ -2622,6 +2975,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         onSyncNow: () => _syncFollowCloudOnce(silent: false),
         onOpenExternalUrl: _openExternalUrlSafely,
         onShowSnack: _showSnack,
+        getShareFollowHistoryAcrossAccounts: () =>
+            _settings.shareFollowHistoryAcrossAccounts,
+        onToggleShareFollowHistoryAcrossAccounts:
+            _updateShareFollowHistoryAcrossAccounts,
+        getFollowHistorySummary: (id) =>
+            _followHistory.summary(currentActorId: id),
+        onClearFollowHistory: (id) => _clearFollowHistory(instanceId: id),
       ),
     );
   }
@@ -2767,6 +3127,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     setState(() {
       _isGmailOpen = false;
       _instances.insert(insertAt, newInstance);
+      _reindexInstances();
       _runtimeMap[newInstance.instanceId] = TabRuntimeState(
         currentUrl: newInstance.url,
         title: newInstance.name,
@@ -2879,6 +3240,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         return i.copyWith(
           clearDetectedHandle: true,
           clearSnsStats: true,
+          clearFollowResetTimes: true,
+          clearUnfollowResetTimes: true,
           followCountToday: 0,
           followCountTotal: 0,
           unfollowCountToday: 0,
@@ -2894,6 +3257,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       final ctrl = _controllers[a.instanceId];
       if (ctrl != null && !ctrl.isDisposed) {
         await ctrl.loadUrl(a.url);
+      }
+      final subTabs = _extraTabs[a.instanceId];
+      if (subTabs != null) {
+        for (final tab in subTabs) {
+          if (!tab.controller.isDisposed) {
+            await tab.controller.reload();
+          }
+        }
       }
     }
     _showSnack('ログイン情報を消去しました');
@@ -2960,6 +3331,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     setState(() {
       _isGmailOpen = false;
       _instances.insert(insertAt, newInstance);
+      _reindexInstances();
       _runtimeMap[newInstance.instanceId] = TabRuntimeState(
         currentUrl: newInstance.url,
         title: newInstance.name,
@@ -2993,16 +3365,18 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           onToggleDesktopMode: (!_isGmailOpen && active != null)
               ? (desktop) => _toggleDesktopMode(active, forceDesktop: desktop)
               : null,
-          accountFilterSummary: _settings.accountFilter.isActive
+          getAccountFilterSummary: () => _settings.accountFilter.isActive
               ? 'ON · ${_settings.accountFilter.summaryLabel}'
               : (_settings.accountFilter.hasAnyCondition
                   ? 'OFF · ${_settings.accountFilter.summaryLabel}'
                   : 'OFF · フォロー数・フォロワー数・フォロー多めで絞り込み（無料）'),
           onOpenAccountFilterSettings: () => _showAccountFilterSheet(),
-          jevSummary: _jev.isActive
+          getJevSummary: () => _jev.isActive
               ? 'ON · 分類「${_jev.category}」· 累計 ${JevService.formatCostCompact(_jev.totalCostUsd)}'
               : 'OFF · 分類「${_jev.categoryLabel}」· 累計 ${JevService.formatCostCompact(_jev.totalCostUsd)}',
           onOpenJevSettings: () => _showJevSettingsSheet(),
+          getFollowHistorySummary: () => _followHistorySummaryText(),
+          onClearAllFollowHistory: () => _clearFollowHistory(),
           onClearAllCookies: () async {
             await OmniWebViewManager.clearAllCookies();
             if (!mounted) return;
@@ -3013,6 +3387,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     (i) => i.copyWith(
                       clearDetectedHandle: true,
                       clearSnsStats: true,
+                      clearFollowResetTimes: true,
+                      clearUnfollowResetTimes: true,
                       followCountToday: 0,
                       followCountTotal: 0,
                       unfollowCountToday: 0,
@@ -3036,6 +3412,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 await _controllers[id]?.reload();
               }
             }
+            for (final list in _extraTabs.values) {
+              for (final tab in list) {
+                if (!tab.controller.isDisposed) {
+                  await tab.controller.reload();
+                }
+              }
+            }
             if (_gmailController != null && !_gmailController!.isDisposed) {
               await _reloadGmail();
             }
@@ -3044,10 +3427,19 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       ),
     );
     if (!mounted || updated == null) return;
+    final prevShare = _settings.shareFollowHistoryAcrossAccounts;
     setState(() {
-      _settings = updated;
+      _settings = _settings.copyWith(
+        isDarkMode: updated.isDarkMode,
+        gesture: updated.gesture,
+        shareFollowHistoryAcrossAccounts:
+            updated.shareFollowHistoryAcrossAccounts,
+      );
     });
-    widget.onThemeChanged(updated.isDarkMode);
+    if (prevShare != _settings.shareFollowHistoryAcrossAccounts) {
+      _syncFollowHistoryToAllControllers();
+    }
+    widget.onThemeChanged(_settings.isDarkMode);
     _ensureSafeActiveAndLoad();
     await _persist();
   }
@@ -3928,17 +4320,28 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           await g.loadUrl(_gmailUrl);
           _showGestureNotice('${shapeArrows(shape)} Gmail 受信トレイ');
         } else if (active != null) {
-          final c = _ensureController(active);
-          _updateRuntime(
-            active.instanceId,
-            (cur) => cur.copyWith(
-              isSleeping: false,
+          final extra = _activeExtraTabFor(active.instanceId);
+          if (extra != null && !extra.controller.isDisposed) {
+            extra.runtime = extra.runtime.copyWith(
               isLoading: true,
               progress: 5,
               clearError: true,
-            ),
-          );
-          await c.loadUrl(active.url);
+            );
+            if (mounted) setState(() {});
+            await extra.controller.loadUrl(active.url);
+          } else {
+            final c = _ensureController(active);
+            _updateRuntime(
+              active.instanceId,
+              (cur) => cur.copyWith(
+                isSleeping: false,
+                isLoading: true,
+                progress: 5,
+                clearError: true,
+              ),
+            );
+            await c.loadUrl(active.url);
+          }
           _showGestureNotice('${shapeArrows(shape)} ホームへ移動');
         }
       case 'previous-tab':
@@ -6174,7 +6577,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                           ),
                         ),
                         Text(
-                          'Android · v1.8.10',
+                          'Android · v1.8.11',
                           style: TextStyle(fontSize: 11, color: Colors.grey),
                         ),
                       ],
@@ -6215,6 +6618,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     _instances = reorderedGroups
                         .expand((g) => g.accounts)
                         .toList();
+                    _reindexInstances();
                   });
                   await _persist();
                 },
@@ -6730,298 +7134,329 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   Future<void> _showJevSettingsSheet() async {
     await _jev.ensureLoaded();
     if (!mounted) return;
-    final catCtrl = TextEditingController(text: _jev.category);
-    final keyCtrl = TextEditingController(text: _jev.apiKey);
-    var enabled = _jev.hasApiKey ? _jev.enabled : true;
-    var threshold = _jev.threshold.clamp(0.40, 0.85);
-    var obscure = true;
-    var testing = false;
-    ({bool ok, String message})? testResult;
-
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       showDragHandle: true,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setModalState) {
-          final scheme = Theme.of(ctx).colorScheme;
-          final chips = <String>[];
-          for (final c in _jev.recentCategories) {
-            if (!chips.any((x) => x.toLowerCase() == c.toLowerCase())) {
-              chips.add(c);
-            }
-          }
-          for (final p in kJevPresetCategories) {
-            if (!chips.any((x) => x.toLowerCase() == p.toLowerCase())) {
-              chips.add(p);
-            }
-          }
-          final currentCatLower = catCtrl.text.trim().toLowerCase();
-
-          return SafeArea(
-            child: Padding(
-              padding: EdgeInsets.fromLTRB(
-                16,
-                0,
-                16,
-                MediaQuery.viewInsetsOf(ctx).bottom + 16,
-              ),
-              child: SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'Jev 分類フィルタ',
-                      style: Theme.of(ctx)
-                          .textTheme
-                          .titleMedium
-                          ?.copyWith(fontWeight: FontWeight.bold),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      'フォロー中・フォロワー一覧のアイコン画像と名前・自己紹介を Jev（TypeSafe AI）で判定し、入力した分類に一致するアカウントだけを表示します。',
-                      style: Theme.of(ctx).textTheme.bodySmall,
-                    ),
-                    const SizedBox(height: 12),
-                    Container(
-                      width: double.infinity,
-                      padding: const EdgeInsets.all(10),
-                      decoration: BoxDecoration(
-                        color: scheme.surfaceContainerHighest
-                            .withValues(alpha: 0.55),
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(color: scheme.outlineVariant),
-                      ),
-                      child: ListenableBuilder(
-                        listenable: _jev,
-                        builder: (context, _) => Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Row(
-                              children: [
-                                Text(
-                                  'Jev 利用費用',
-                                  style: Theme.of(ctx).textTheme.labelLarge,
-                                ),
-                                const Spacer(),
-                                if (_jev.totalApiCalls > 0)
-                                  TextButton(
-                                    style: TextButton.styleFrom(
-                                      visualDensity: VisualDensity.compact,
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 8,
-                                      ),
-                                    ),
-                                    onPressed: () async {
-                                      await _jev.resetUsageStats();
-                                    },
-                                    child: const Text('費用をリセット'),
-                                  ),
-                              ],
-                            ),
-                            Text(
-                              '累計: ${JevService.formatCostCompact(_jev.totalCostUsd)}',
-                              style: Theme.of(ctx)
-                                  .textTheme
-                                  .titleSmall
-                                  ?.copyWith(fontWeight: FontWeight.bold),
-                            ),
-                            Text(
-                              '今回の起動中: ${JevService.formatCostCompact(_jev.sessionCostUsd)}',
-                              style: Theme.of(ctx).textTheme.bodySmall,
-                            ),
-                            Text(
-                              '通信 ${_jev.totalApiCalls}回 · 判定 ${_jev.totalJudgedAccounts}件 · 入力 ${_jev.totalInputTokens} tok · キャッシュ ${_jev.cacheEntries}件',
-                              style: Theme.of(ctx)
-                                  .textTheme
-                                  .labelSmall
-                                  ?.copyWith(color: scheme.onSurfaceVariant),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    TextField(
-                      controller: catCtrl,
-                      maxLength: 60,
-                      decoration: const InputDecoration(
-                        labelText: '表示したい分類（自由入力）',
-                        hintText: '例: 女の子、カフェ、イラスト、大学生、猫…',
-                        border: OutlineInputBorder(),
-                        counterText: '',
-                      ),
-                      onChanged: (_) => setModalState(() {}),
-                    ),
-                    const SizedBox(height: 8),
-                    Wrap(
-                      spacing: 6,
-                      runSpacing: 6,
-                      children: [
-                        for (final c in chips.take(10))
-                          ChoiceChip(
-                            label: Text(c),
-                            selected: c.toLowerCase() == currentCatLower,
-                            visualDensity: VisualDensity.compact,
-                            onSelected: (_) {
-                              catCtrl.text = c;
-                              setModalState(() {});
-                            },
-                          ),
-                      ],
-                    ),
-                    const SizedBox(height: 6),
-                    SwitchListTile(
-                      contentPadding: EdgeInsets.zero,
-                      title: const Text('この分類に一致するアカウントのみ表示'),
-                      value: enabled,
-                      onChanged: (v) => setModalState(() => enabled = v),
-                    ),
-                    const SizedBox(height: 6),
-                    TextField(
-                      controller: keyCtrl,
-                      obscureText: obscure,
-                      autocorrect: false,
-                      enableSuggestions: false,
-                      decoration: InputDecoration(
-                        labelText: 'TypeSafe API キー',
-                        hintText: 'Bearer トークンを入力',
-                        helperText: 'この端末内にのみ保存されます',
-                        border: const OutlineInputBorder(),
-                        suffixIcon: TextButton(
-                          onPressed: () =>
-                              setModalState(() => obscure = !obscure),
-                          child: Text(obscure ? '表示' : '隠す'),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 10),
-                    Row(
-                      children: [
-                        Text(
-                          '一致判定のしきい値: ${(threshold * 100).round()}%',
-                          style: Theme.of(ctx).textTheme.labelMedium,
-                        ),
-                        const Spacer(),
-                        Text(
-                          threshold <= 0.48
-                              ? '広めに表示'
-                              : (threshold >= 0.70 ? '確実な一致のみ' : '標準'),
-                          style: Theme.of(ctx)
-                              .textTheme
-                              .bodySmall
-                              ?.copyWith(color: scheme.onSurfaceVariant),
-                        ),
-                      ],
-                    ),
-                    Slider(
-                      value: threshold.clamp(0.40, 0.85),
-                      min: 0.40,
-                      max: 0.85,
-                      divisions: 9,
-                      label: '${(threshold * 100).round()}%',
-                      onChanged: (v) => setModalState(() => threshold = v),
-                    ),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 4,
-                      children: [
-                        OutlinedButton(
-                          onPressed: testing
-                              ? null
-                              : () async {
-                                  setModalState(() {
-                                    testing = true;
-                                    testResult = null;
-                                  });
-                                  final res = await _jev.testConnection(
-                                    keyCtrl.text,
-                                    candidateCategory: catCtrl.text,
-                                  );
-                                  if (ctx.mounted) {
-                                    setModalState(() {
-                                      testing = false;
-                                      testResult = res;
-                                    });
-                                  }
-                                },
-                          child: Text(testing ? 'テスト中…' : '接続テスト'),
-                        ),
-                        TextButton(
-                          onPressed: () async {
-                            await _jev.clearCache();
-                            _syncJevConfigToAllControllers(resetJudged: true);
-                            if (mounted) {
-                              _showSnack('判定キャッシュを消去しました');
-                            }
-                          },
-                          child: const Text('判定履歴を消去'),
-                        ),
-                      ],
-                    ),
-                    if (testResult case final r?) ...[
-                      const SizedBox(height: 8),
-                      Text(
-                        r.message,
-                        style: Theme.of(ctx).textTheme.bodySmall?.copyWith(
-                              color: r.ok ? scheme.primary : scheme.error,
-                              fontWeight: FontWeight.w600,
-                            ),
-                      ),
-                    ],
-                    const SizedBox(height: 14),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: OutlinedButton(
-                            onPressed: () => Navigator.of(ctx).pop(),
-                            child: const Text('キャンセル'),
-                          ),
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: FilledButton(
-                            onPressed: () async {
-                              final trimmedKey = keyCtrl.text.trim();
-                              final trimmedCat = catCtrl.text.trim();
-                              final reset = await _jev.updateSettings(
-                                apiKey: trimmedKey,
-                                category: trimmedCat,
-                                enabled: enabled &&
-                                    trimmedKey.isNotEmpty &&
-                                    trimmedCat.isNotEmpty,
-                                threshold: threshold,
-                              );
-                              _syncJevConfigToAllControllers(
-                                resetJudged: reset,
-                              );
-                              if (ctx.mounted) Navigator.of(ctx).pop();
-                              if (mounted) {
-                                _showSnack(
-                                  _jev.isActive
-                                      ? 'Jev 分類「${_jev.category}」を適用しました'
-                                      : (enabled && trimmedCat.isEmpty
-                                          ? '分類が未入力のため Jev 分類フィルタは OFF のまま保存しました'
-                                          : 'Jev 分類フィルタ設定を保存しました'),
-                                );
-                              }
-                            },
-                            child: const Text('保存して適用'),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          );
+      builder: (_) => _JevSettingsSheet(
+        jev: _jev,
+        onSyncControllers: ({required bool resetJudged}) =>
+            _syncJevConfigToAllControllers(resetJudged: resetJudged),
+        onShowSnack: (msg) {
+          if (mounted) _showSnack(msg);
         },
       ),
     );
-    catCtrl.dispose();
-    keyCtrl.dispose();
+  }
+}
+
+class _JevSettingsSheet extends StatefulWidget {
+  const _JevSettingsSheet({
+    required this.jev,
+    required this.onSyncControllers,
+    required this.onShowSnack,
+  });
+
+  final JevService jev;
+  final void Function({required bool resetJudged}) onSyncControllers;
+  final void Function(String message) onShowSnack;
+
+  @override
+  State<_JevSettingsSheet> createState() => _JevSettingsSheetState();
+}
+
+class _JevSettingsSheetState extends State<_JevSettingsSheet> {
+  late final TextEditingController _catCtrl;
+  late final TextEditingController _keyCtrl;
+  late bool _enabled;
+  late double _threshold;
+  bool _obscure = true;
+  bool _testing = false;
+  ({bool ok, String message})? _testResult;
+
+  @override
+  void initState() {
+    super.initState();
+    _catCtrl = TextEditingController(text: widget.jev.category);
+    _keyCtrl = TextEditingController(text: widget.jev.apiKey);
+    _enabled = widget.jev.hasApiKey ? widget.jev.enabled : true;
+    _threshold = widget.jev.threshold.clamp(0.40, 0.85);
+  }
+
+  @override
+  void dispose() {
+    _catCtrl.dispose();
+    _keyCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final chips = <String>[];
+    for (final c in widget.jev.recentCategories) {
+      if (!chips.any((x) => x.toLowerCase() == c.toLowerCase())) {
+        chips.add(c);
+      }
+    }
+    for (final p in kJevPresetCategories) {
+      if (!chips.any((x) => x.toLowerCase() == p.toLowerCase())) {
+        chips.add(p);
+      }
+    }
+    final currentCatLower = _catCtrl.text.trim().toLowerCase();
+
+    return SafeArea(
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(
+          16,
+          0,
+          16,
+          MediaQuery.viewInsetsOf(context).bottom + 16,
+        ),
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Jev 分類フィルタ',
+                style: Theme.of(context)
+                    .textTheme
+                    .titleMedium
+                    ?.copyWith(fontWeight: FontWeight.bold),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                'フォロー中・フォロワー一覧のアイコン画像と名前・自己紹介を Jev（TypeSafe AI）で判定し、入力した分類に一致するアカウントだけを表示します。',
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+              const SizedBox(height: 12),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: scheme.surfaceContainerHighest.withValues(alpha: 0.55),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: scheme.outlineVariant),
+                ),
+                child: ListenableBuilder(
+                  listenable: widget.jev,
+                  builder: (context, _) => Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Text(
+                            'Jev 利用費用',
+                            style: Theme.of(context).textTheme.labelLarge,
+                          ),
+                          const Spacer(),
+                          if (widget.jev.totalApiCalls > 0)
+                            TextButton(
+                              style: TextButton.styleFrom(
+                                visualDensity: VisualDensity.compact,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                ),
+                              ),
+                              onPressed: () async {
+                                await widget.jev.resetUsageStats();
+                              },
+                              child: const Text('費用をリセット'),
+                            ),
+                        ],
+                      ),
+                      Text(
+                        '累計: ${JevService.formatCostCompact(widget.jev.totalCostUsd)}',
+                        style: Theme.of(context)
+                            .textTheme
+                            .titleSmall
+                            ?.copyWith(fontWeight: FontWeight.bold),
+                      ),
+                      Text(
+                        '今回の起動中: ${JevService.formatCostCompact(widget.jev.sessionCostUsd)}',
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                      Text(
+                        '通信 ${widget.jev.totalApiCalls}回 · 判定 ${widget.jev.totalJudgedAccounts}件 · 入力 ${widget.jev.totalInputTokens} tok · キャッシュ ${widget.jev.cacheEntries}件',
+                        style: Theme.of(context)
+                            .textTheme
+                            .labelSmall
+                            ?.copyWith(color: scheme.onSurfaceVariant),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: _catCtrl,
+                maxLength: 60,
+                decoration: const InputDecoration(
+                  labelText: '表示したい分類（自由入力）',
+                  hintText: '例: 女の子、カフェ、イラスト、大学生、猫…',
+                  border: OutlineInputBorder(),
+                  counterText: '',
+                ),
+                onChanged: (_) => setState(() {}),
+              ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  for (final c in chips.take(10))
+                    ChoiceChip(
+                      label: Text(c),
+                      selected: c.toLowerCase() == currentCatLower,
+                      visualDensity: VisualDensity.compact,
+                      onSelected: (_) {
+                        _catCtrl.text = c;
+                        setState(() {});
+                      },
+                    ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('この分類に一致するアカウントのみ表示'),
+                value: _enabled,
+                onChanged: (v) => setState(() => _enabled = v),
+              ),
+              const SizedBox(height: 6),
+              TextField(
+                controller: _keyCtrl,
+                obscureText: _obscure,
+                autocorrect: false,
+                enableSuggestions: false,
+                decoration: InputDecoration(
+                  labelText: 'TypeSafe API キー',
+                  hintText: 'Bearer トークンを入力',
+                  helperText: 'この端末内にのみ保存されます',
+                  border: const OutlineInputBorder(),
+                  suffixIcon: TextButton(
+                    onPressed: () => setState(() => _obscure = !_obscure),
+                    child: Text(_obscure ? '表示' : '隠す'),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  Text(
+                    '一致判定のしきい値: ${(_threshold * 100).round()}%',
+                    style: Theme.of(context).textTheme.labelMedium,
+                  ),
+                  const Spacer(),
+                  Text(
+                    _threshold <= 0.48
+                        ? '広めに表示'
+                        : (_threshold >= 0.70 ? '確実な一致のみ' : '標準'),
+                    style: Theme.of(context)
+                        .textTheme
+                        .bodySmall
+                        ?.copyWith(color: scheme.onSurfaceVariant),
+                  ),
+                ],
+              ),
+              Slider(
+                value: _threshold.clamp(0.40, 0.85),
+                min: 0.40,
+                max: 0.85,
+                divisions: 9,
+                label: '${(_threshold * 100).round()}%',
+                onChanged: (v) => setState(() => _threshold = v),
+              ),
+              Wrap(
+                spacing: 8,
+                runSpacing: 4,
+                children: [
+                  OutlinedButton(
+                    onPressed: _testing
+                        ? null
+                        : () async {
+                            setState(() {
+                              _testing = true;
+                              _testResult = null;
+                            });
+                            final res = await widget.jev.testConnection(
+                              _keyCtrl.text,
+                              candidateCategory: _catCtrl.text,
+                            );
+                            if (mounted) {
+                              setState(() {
+                                _testing = false;
+                                _testResult = res;
+                              });
+                            }
+                          },
+                    child: Text(_testing ? 'テスト中…' : '接続テスト'),
+                  ),
+                  TextButton(
+                    onPressed: () async {
+                      await widget.jev.clearCache();
+                      widget.onSyncControllers(resetJudged: true);
+                      widget.onShowSnack('判定キャッシュを消去しました');
+                    },
+                    child: const Text('判定履歴を消去'),
+                  ),
+                ],
+              ),
+              if (_testResult case final r?) ...[
+                const SizedBox(height: 8),
+                Text(
+                  r.message,
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        color: r.ok ? scheme.primary : scheme.error,
+                        fontWeight: FontWeight.w600,
+                      ),
+                ),
+              ],
+              const SizedBox(height: 14),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton(
+                      onPressed: () => Navigator.of(context).pop(),
+                      child: const Text('キャンセル'),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: FilledButton(
+                      onPressed: () async {
+                        final trimmedKey = _keyCtrl.text.trim();
+                        final trimmedCat = _catCtrl.text.trim();
+                        final reset = await widget.jev.updateSettings(
+                          apiKey: trimmedKey,
+                          category: trimmedCat,
+                          enabled: _enabled &&
+                              trimmedKey.isNotEmpty &&
+                              trimmedCat.isNotEmpty,
+                          threshold: _threshold,
+                        );
+                        widget.onSyncControllers(resetJudged: reset);
+                        if (context.mounted) Navigator.of(context).pop();
+                        widget.onShowSnack(
+                          widget.jev.isActive
+                              ? 'Jev 分類「${widget.jev.category}」を適用しました'
+                              : (_enabled && trimmedCat.isEmpty
+                                  ? '分類が未入力のため Jev 分類フィルタは OFF のまま保存しました'
+                                  : 'Jev 分類フィルタ設定を保存しました'),
+                        );
+                      },
+                      child: const Text('保存して適用'),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 }
 
@@ -7046,6 +7481,10 @@ class _FollowCounterSheet extends StatefulWidget {
     required this.onSyncNow,
     required this.onOpenExternalUrl,
     required this.onShowSnack,
+    required this.getShareFollowHistoryAcrossAccounts,
+    required this.onToggleShareFollowHistoryAcrossAccounts,
+    required this.getFollowHistorySummary,
+    required this.onClearFollowHistory,
   });
 
   final String targetInstanceId;
@@ -7072,6 +7511,12 @@ class _FollowCounterSheet extends StatefulWidget {
   final Future<String> Function() onSyncNow;
   final Future<void> Function(String url) onOpenExternalUrl;
   final void Function(String message) onShowSnack;
+  final bool Function() getShareFollowHistoryAcrossAccounts;
+  final Future<void> Function(bool share)
+      onToggleShareFollowHistoryAcrossAccounts;
+  final FollowHistorySummary Function(String? instanceId)
+      getFollowHistorySummary;
+  final Future<void> Function(String? instanceId) onClearFollowHistory;
 
   @override
   State<_FollowCounterSheet> createState() => _FollowCounterSheetState();
@@ -7723,6 +8168,162 @@ class _FollowCounterSheetState extends State<_FollowCounterSheet> {
                     child: const Text('設定'),
                   ),
                 ],
+              ),
+              const SizedBox(height: 10),
+              Builder(
+                builder: (ctx) {
+                  final shareHistory =
+                      widget.getShareFollowHistoryAcrossAccounts();
+                  final histSummary =
+                      widget.getFollowHistorySummary(current.instanceId);
+                  final summaryText = histSummary.totalUniqueTargets <= 0
+                      ? '記録なし（鍵垢への申請やフォローで自動記録）'
+                      : 'このアカウント: ${histSummary.currentAccountTargets}人 · 全アカウント合計: ${histSummary.totalUniqueTargets}人';
+                  Future<void> confirmClear(String? targetId) async {
+                    final isSingle = targetId != null;
+                    final ok = await showDialog<bool>(
+                      context: ctx,
+                      builder: (dCtx) => AlertDialog(
+                        title: Text(
+                          isSingle
+                              ? 'このアカウントのフォロー履歴を消去'
+                              : 'すべてのフォロー履歴を消去',
+                        ),
+                        content: Text(
+                          isSingle
+                              ? 'このアカウントで記録された「一度フォロー／申請した相手」の履歴を消去しますか？\n※ この操作は取り消せません。'
+                              : '全アカウントで記録された「一度フォロー／申請した相手」の履歴をすべて消去しますか？\n※ この操作は取り消せません。',
+                        ),
+                        actions: [
+                          TextButton(
+                            onPressed: () => Navigator.of(dCtx).pop(false),
+                            child: const Text('キャンセル'),
+                          ),
+                          FilledButton(
+                            style: FilledButton.styleFrom(
+                              backgroundColor: Colors.redAccent,
+                            ),
+                            onPressed: () => Navigator.of(dCtx).pop(true),
+                            child: const Text('消去する'),
+                          ),
+                        ],
+                      ),
+                    );
+                    if (ok != true) return;
+                    await widget.onClearFollowHistory(targetId);
+                    widget.onShowSnack(
+                      isSingle
+                          ? 'このアカウントのフォロー履歴を消去しました'
+                          : 'すべてのフォロー履歴を消去しました',
+                    );
+                    if (mounted) setState(() {});
+                  }
+
+                  return Container(
+                    padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+                    decoration: BoxDecoration(
+                      color: Colors.purpleAccent.withValues(alpha: 0.08),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(
+                        color: Colors.purpleAccent.withValues(alpha: 0.35),
+                      ),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Container(
+                              width: 8,
+                              height: 8,
+                              decoration: const BoxDecoration(
+                                color: Colors.purpleAccent,
+                                shape: BoxShape.circle,
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            const Expanded(
+                              child: Text(
+                                '一度フォロー／申請した相手の色分け表示',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 2),
+                        Row(
+                          children: [
+                            const Expanded(
+                              child: Text(
+                                'アカウント間で履歴を共有する',
+                                style: TextStyle(fontSize: 12),
+                              ),
+                            ),
+                            Switch.adaptive(
+                              key: const ValueKey(
+                                'follow-sheet-share-history-switch',
+                              ),
+                              value: shareHistory,
+                              onChanged: (v) async {
+                                await widget
+                                    .onToggleShareFollowHistoryAcrossAccounts(v);
+                                if (mounted) setState(() {});
+                              },
+                            ),
+                          ],
+                        ),
+                        Text(
+                          summaryText,
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 4,
+                          children: [
+                            OutlinedButton(
+                              style: OutlinedButton.styleFrom(
+                                visualDensity: VisualDensity.compact,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                ),
+                              ),
+                              onPressed: histSummary.currentAccountTargets > 0
+                                  ? () => confirmClear(current.instanceId)
+                                  : null,
+                              child: const Text(
+                                'このアカウントを消去',
+                                style: TextStyle(fontSize: 11),
+                              ),
+                            ),
+                            OutlinedButton(
+                              style: OutlinedButton.styleFrom(
+                                visualDensity: VisualDensity.compact,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                ),
+                                foregroundColor: Colors.redAccent,
+                              ),
+                              onPressed: histSummary.totalRecords > 0
+                                  ? () => confirmClear(null)
+                                  : null,
+                              child: const Text(
+                                '全履歴を消去',
+                                style: TextStyle(fontSize: 11),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  );
+                },
               ),
               const SizedBox(height: 8),
               Container(

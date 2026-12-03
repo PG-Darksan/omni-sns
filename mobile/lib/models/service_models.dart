@@ -1047,6 +1047,7 @@ class AppSettings {
     this.isHeaderCollapsed = false,
     this.headerAccountScope = 'all',
     this.followWindowHours = defaultFollowWindowHours,
+    this.shareFollowHistoryAcrossAccounts = true,
     this.catalogOrder = const [],
     this.gesture = const MobileGestureSettings(),
     this.accountFilter = const AccountFilterSettings(),
@@ -1059,6 +1060,8 @@ class AppSettings {
   /// ヘッダーのアカウント切替バーの表示範囲: 'all'（全SNS横断）または 'service'（現在SNSのみ）
   final String headerAccountScope;
   final int followWindowHours;
+  /// 一度フォロー（申請）したユーザーの履歴をアカウント間で共有するか（既定 true）
+  final bool shareFollowHistoryAcrossAccounts;
   final List<String> catalogOrder;
   final MobileGestureSettings gesture;
   final AccountFilterSettings accountFilter;
@@ -1073,6 +1076,7 @@ class AppSettings {
     bool? isHeaderCollapsed,
     String? headerAccountScope,
     int? followWindowHours,
+    bool? shareFollowHistoryAcrossAccounts,
     List<String>? catalogOrder,
     MobileGestureSettings? gesture,
     AccountFilterSettings? accountFilter,
@@ -1089,6 +1093,8 @@ class AppSettings {
       headerAccountScope: safeScope,
       followWindowHours: (followWindowHours ?? this.followWindowHours)
           .clamp(minFollowWindowHours, maxFollowWindowHours),
+      shareFollowHistoryAcrossAccounts: shareFollowHistoryAcrossAccounts ??
+          this.shareFollowHistoryAcrossAccounts,
       catalogOrder: catalogOrder ?? this.catalogOrder,
       gesture: gesture ?? this.gesture,
       accountFilter: (accountFilter ?? this.accountFilter).sanitized(),
@@ -1103,6 +1109,7 @@ class AppSettings {
       'isHeaderCollapsed': isHeaderCollapsed,
       'headerAccountScope': headerAccountScope,
       'followWindowHours': followWindowHours,
+      'shareFollowHistoryAcrossAccounts': shareFollowHistoryAcrossAccounts,
       if (catalogOrder.isNotEmpty) 'catalogOrder': catalogOrder,
       'gesture': gesture.toJson(),
       'accountFilter': accountFilter.toJson(),
@@ -1123,6 +1130,8 @@ class AppSettings {
       headerAccountScope: rawScope == 'service' ? 'service' : 'all',
       followWindowHours: (rawHours ?? defaultFollowWindowHours)
           .clamp(minFollowWindowHours, maxFollowWindowHours),
+      shareFollowHistoryAcrossAccounts:
+          json['shareFollowHistoryAcrossAccounts'] as bool? ?? true,
       catalogOrder: rawCatalogOrder is List
           ? sanitizeCatalogOrder(rawCatalogOrder)
           : const [],

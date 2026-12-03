@@ -13,9 +13,13 @@ class SettingsScreen extends StatefulWidget {
     this.activeDesktopMode,
     this.onToggleDesktopMode,
     this.accountFilterSummary,
+    this.getAccountFilterSummary,
     this.onOpenAccountFilterSettings,
     this.jevSummary,
+    this.getJevSummary,
     this.onOpenJevSettings,
+    this.getFollowHistorySummary,
+    this.onClearAllFollowHistory,
   });
 
   final AppSettings settings;
@@ -25,9 +29,13 @@ class SettingsScreen extends StatefulWidget {
   final bool? activeDesktopMode;
   final Future<void> Function(bool desktopMode)? onToggleDesktopMode;
   final String? accountFilterSummary;
+  final String Function()? getAccountFilterSummary;
   final Future<void> Function()? onOpenAccountFilterSettings;
   final String? jevSummary;
+  final String Function()? getJevSummary;
   final Future<void> Function()? onOpenJevSettings;
+  final String Function()? getFollowHistorySummary;
+  final Future<void> Function()? onClearAllFollowHistory;
 
   @override
   State<SettingsScreen> createState() => _SettingsScreenState();
@@ -37,6 +45,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   late bool _isDarkMode;
   late MobileGestureSettings _gesture;
   late bool _desktopMode;
+  late bool _shareFollowHistoryAcrossAccounts;
 
   @override
   void initState() {
@@ -44,6 +53,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _isDarkMode = widget.settings.isDarkMode;
     _gesture = widget.settings.gesture;
     _desktopMode = widget.activeDesktopMode ?? false;
+    _shareFollowHistoryAcrossAccounts =
+        widget.settings.shareFollowHistoryAcrossAccounts;
   }
 
   void _saveAndClose() {
@@ -51,12 +62,21 @@ class _SettingsScreenState extends State<SettingsScreen> {
       widget.settings.copyWith(
         isDarkMode: _isDarkMode,
         gesture: _gesture,
+        shareFollowHistoryAcrossAccounts: _shareFollowHistoryAcrossAccounts,
       ),
     );
   }
 
   @override
   Widget build(BuildContext context) {
+    final afSummary = widget.getAccountFilterSummary?.call() ??
+        widget.accountFilterSummary ??
+        'フォロー数・フォロワー数・フォロー多めで絞り込み（無料）';
+    final jevSummaryText = widget.getJevSummary?.call() ??
+        widget.jevSummary ??
+        '自由に入力した分類に一致するアカウントのみ表示';
+    final followHistorySummaryText = widget.getFollowHistorySummary?.call();
+
     return Scaffold(
       appBar: AppBar(
         title: const Text('アプリ設定'),
@@ -79,6 +99,61 @@ class _SettingsScreenState extends State<SettingsScreen> {
             value: _isDarkMode,
             onChanged: (v) => setState(() => _isDarkMode = v),
           ),
+          const Divider(),
+          SwitchListTile(
+            title: const Text('一度フォローしたユーザー履歴をアカウント間で共有'),
+            subtitle: Text(
+              followHistorySummaryText != null
+                  ? '鍵垢への申請（不承認含む）や一度フォローした相手を色分け表示します。OFFでアカウントごとに分離\n$followHistorySummaryText'
+                  : '鍵垢への申請（不承認含む）や一度フォローした相手を色分け表示します。OFFにするとアカウントごとに履歴を分離します',
+            ),
+            value: _shareFollowHistoryAcrossAccounts,
+            onChanged: (v) =>
+                setState(() => _shareFollowHistoryAcrossAccounts = v),
+          ),
+          if (widget.onClearAllFollowHistory != null)
+            ListTile(
+              dense: true,
+              leading: const Icon(
+                Icons.history_toggle_off,
+                color: Colors.purpleAccent,
+              ),
+              title: const Text('フォロー済み履歴をすべて消去'),
+              subtitle: Text(followHistorySummaryText ?? '記録済みのフォロー履歴をリセットします'),
+              onTap: () async {
+                final ok = await showDialog<bool>(
+                  context: context,
+                  builder: (ctx) => AlertDialog(
+                    title: const Text('フォロー済み履歴をすべて消去しますか？'),
+                    content: const Text(
+                      '全アカウントで記録された「一度フォロー／申請した相手」の履歴を消去します。\n※ この操作は取り消せません。',
+                    ),
+                    actions: [
+                      TextButton(
+                        onPressed: () => Navigator.of(ctx).pop(false),
+                        child: const Text('キャンセル'),
+                      ),
+                      FilledButton(
+                        style: FilledButton.styleFrom(
+                          backgroundColor: Colors.redAccent,
+                        ),
+                        onPressed: () => Navigator.of(ctx).pop(true),
+                        child: const Text('消去する'),
+                      ),
+                    ],
+                  ),
+                );
+                if (ok == true) {
+                  await widget.onClearAllFollowHistory!();
+                  if (mounted) setState(() {});
+                  if (context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('すべてのフォロー履歴を消去しました')),
+                    );
+                  }
+                }
+              },
+            ),
           if (widget.onToggleDesktopMode != null) ...[
             const Divider(),
             SwitchListTile(
@@ -99,13 +174,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
             const Divider(),
             ListTile(
               title: const Text('アカウント条件フィルタ（F / FW）'),
-              subtitle: Text(
-                widget.accountFilterSummary ??
-                    'フォロー数・フォロワー数・フォロー多めで絞り込み（無料）',
-              ),
+              subtitle: Text(afSummary),
               trailing: const Icon(Icons.chevron_right),
               onTap: () async {
                 await widget.onOpenAccountFilterSettings!();
+                if (mounted) setState(() {});
               },
             ),
           ],
@@ -113,12 +186,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
             const Divider(),
             ListTile(
               title: const Text('Jev 分類フィルタ設定'),
-              subtitle: Text(
-                widget.jevSummary ?? '自由に入力した分類に一致するアカウントのみ表示',
-              ),
+              subtitle: Text(jevSummaryText),
               trailing: const Icon(Icons.chevron_right),
               onTap: () async {
                 await widget.onOpenJevSettings!();
+                if (mounted) setState(() {});
               },
             ),
           ],

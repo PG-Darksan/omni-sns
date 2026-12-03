@@ -459,6 +459,18 @@
           <input id="setting-bottom-inset" type="range" min="0" max="160" step="4" value="44" />
         </div>
 
+        <div class="setting-row">
+          <div>
+            <div class="setting-label">一度フォローしたユーザー履歴をアカウント間で共有</div>
+            <div class="setting-desc">鍵垢へのフォロー申請（不承認含む）や一度フォローした相手を色分け表示します。OFFにするとアカウントごとに履歴を分離します</div>
+            <div id="setting-follow-history-summary" class="setting-sub-meta">記録: 読み込み中...</div>
+          </div>
+          <div class="setting-control-group">
+            <input id="setting-share-follow-history" type="checkbox" class="toggle-check" checked />
+            <button id="btn-clear-follow-history-all" type="button" class="btn-secondary btn-xs danger-text">履歴を消去</button>
+          </div>
+        </div>
+
         <div class="shortcut-box">
           <h3>キーボードショートカット &amp; ジェスチャー</h3>
           <ul>
@@ -649,6 +661,26 @@
               autocomplete="off"
             />
             <button id="btn-follow-save-handle" type="button" class="btn-secondary btn-xs">設定</button>
+          </div>
+        </div>
+
+        <div class="follow-history-card">
+          <div class="follow-history-head">
+            <div class="follow-history-title-wrap">
+              <span class="follow-history-dot" aria-hidden="true"></span>
+              <span class="follow-history-title">一度フォロー／申請した相手の色分け表示</span>
+            </div>
+            <label class="follow-history-toggle" title="ON: 別アカウントでフォロー済みの相手も共有表示 / OFF: このアカウントの履歴のみ表示">
+              <span>アカウント間で共有</span>
+              <input id="follow-modal-share-history" type="checkbox" class="toggle-check" checked />
+            </label>
+          </div>
+          <div class="follow-history-meta-row">
+            <span id="follow-history-summary-text" class="follow-history-summary">記録: 読み込み中...</span>
+            <div class="follow-history-actions">
+              <button id="btn-follow-history-clear-current" type="button" class="btn-secondary btn-xs">このアカウントを消去</button>
+              <button id="btn-follow-history-clear-all" type="button" class="btn-secondary btn-xs danger-text">全履歴を消去</button>
+            </div>
           </div>
         </div>
 

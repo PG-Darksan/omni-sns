@@ -64,6 +64,7 @@ class _CatalogScreenState extends State<CatalogScreen> {
   late List<String> _catalogOrder;
   String _searchQuery = '';
 
+  final _searchController = TextEditingController();
   final _customNameController = TextEditingController();
   final _customUrlController = TextEditingController();
   String _customCategory = 'custom';
@@ -78,6 +79,7 @@ class _CatalogScreenState extends State<CatalogScreen> {
 
   @override
   void dispose() {
+    _searchController.dispose();
     _customNameController.dispose();
     _customUrlController.dispose();
     super.dispose();
@@ -104,34 +106,13 @@ class _CatalogScreenState extends State<CatalogScreen> {
         : (inst.detectedHandle?.trim().isNotEmpty == true
             ? '@${inst.detectedHandle!.trim()}'
             : '');
-    final ctrl = TextEditingController(text: initialText);
     final result = await showDialog<String>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text('${inst.name} のアカウント名を変更'),
-        content: TextField(
-          controller: ctrl,
-          autofocus: true,
-          decoration: const InputDecoration(
-            labelText: 'アカウント名',
-            hintText: '例: @username / 仕事用 / サブ垢',
-            border: OutlineInputBorder(),
-          ),
-          onSubmitted: (v) => Navigator.of(ctx).pop(v),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text('キャンセル'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(ctx).pop(ctrl.text),
-            child: const Text('保存'),
-          ),
-        ],
+      builder: (_) => _RenameArchivedDialog(
+        serviceName: inst.name,
+        initialText: initialText,
       ),
     );
-    ctrl.dispose();
     if (result == null || !mounted) return;
     final trimmed = result.trim();
     final updatedFromHost =
@@ -510,6 +491,7 @@ class _CatalogScreenState extends State<CatalogScreen> {
                       InkWell(
                         borderRadius: BorderRadius.circular(99),
                         onTap: () {
+                          _searchController.text = svc.name;
                           setState(() {
                             _selectedCategory = 'archived';
                             _searchQuery = svc.name;
@@ -657,10 +639,21 @@ class _CatalogScreenState extends State<CatalogScreen> {
           Padding(
             padding: const EdgeInsets.fromLTRB(12, 8, 12, 6),
             child: TextField(
+              controller: _searchController,
               decoration: InputDecoration(
                 hintText:
                     'サービス名・別名で検索 (例: Instagram, Discord, Tinder, mixi2, SMS...)',
                 prefixIcon: const Icon(Icons.search),
+                suffixIcon: _searchQuery.isNotEmpty
+                    ? IconButton(
+                        tooltip: '検索をクリア',
+                        icon: const Icon(Icons.close, size: 18),
+                        onPressed: () {
+                          _searchController.clear();
+                          setState(() => _searchQuery = '');
+                        },
+                      )
+                    : null,
                 isDense: true,
                 border: OutlineInputBorder(
                   borderRadius: BorderRadius.circular(12),
@@ -1156,6 +1149,62 @@ class _DetailedAddServiceDialogState extends State<_DetailedAddServiceDialog> {
             );
           },
           child: const Text('追加して開く'),
+        ),
+      ],
+    );
+  }
+}
+
+class _RenameArchivedDialog extends StatefulWidget {
+  const _RenameArchivedDialog({
+    required this.serviceName,
+    required this.initialText,
+  });
+
+  final String serviceName;
+  final String initialText;
+
+  @override
+  State<_RenameArchivedDialog> createState() => _RenameArchivedDialogState();
+}
+
+class _RenameArchivedDialogState extends State<_RenameArchivedDialog> {
+  late final TextEditingController _ctrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _ctrl = TextEditingController(text: widget.initialText);
+  }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: Text('${widget.serviceName} のアカウント名を変更'),
+      content: TextField(
+        controller: _ctrl,
+        autofocus: true,
+        decoration: const InputDecoration(
+          labelText: 'アカウント名',
+          hintText: '例: @username / 仕事用 / サブ垢',
+          border: OutlineInputBorder(),
+        ),
+        onSubmitted: (v) => Navigator.of(context).pop(v),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('キャンセル'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.of(context).pop(_ctrl.text),
+          child: const Text('保存'),
         ),
       ],
     );

@@ -8,6 +8,7 @@ import {
   BrowserTabInfo,
   CatalogService,
   CategoryMeta,
+  FollowHistorySummary,
   FollowSyncSettings,
   GestureSettings,
   JevStateSnapshot,
@@ -78,6 +79,8 @@ export interface OmniApi {
   setFollowHandle: (instanceId: string, handle: string) => Promise<ServiceInstance>;
   updateFollowSyncSettings: (patch: UpdateFollowSyncPatch) => Promise<FollowSyncSettings>;
   syncFollowNow: () => Promise<FollowSyncSettings>;
+  getFollowHistorySummary: (instanceId?: string | null) => Promise<FollowHistorySummary>;
+  clearFollowHistory: (scope: 'all' | 'current', instanceId?: string | null) => Promise<FollowHistorySummary>;
   updateSettings: (patch: Partial<AppSettings>) => Promise<AppSettings>;
   setOverlayVisible: (visible: boolean) => Promise<void>;
   copyText: (text: string) => Promise<void>;
@@ -165,6 +168,15 @@ export const omniApi: OmniApi = {
   updateFollowSyncSettings: (patch) =>
     invoke<FollowSyncSettings>('follow_sync_update_settings', { patch }),
   syncFollowNow: () => invoke<FollowSyncSettings>('follow_sync_now'),
+  getFollowHistorySummary: (instanceId) =>
+    invoke<FollowHistorySummary>('follow_history_get_summary', {
+      instanceId: instanceId ?? null
+    }),
+  clearFollowHistory: (scope, instanceId) =>
+    invoke<FollowHistorySummary>('follow_history_clear', {
+      scope,
+      instanceId: instanceId ?? null
+    }),
   updateSettings: (patch) => invoke<AppSettings>('settings_update', { patch }),
   setOverlayVisible: (visible) => invoke<void>('ui_set_overlay', { visible }),
   copyText: (text) => invoke<void>('ui_copy_text', { text }),

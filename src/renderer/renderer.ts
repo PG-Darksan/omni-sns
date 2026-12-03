@@ -1811,6 +1811,39 @@ async function closeEditModal(): Promise<void> {
   await syncOverlayToMain();
 }
 
+async function refreshFollowHistorySummaryUi(instanceId?: string): Promise<void> {
+  try {
+    const summary = await omniApi.getFollowHistorySummary(instanceId);
+    const total = summary.totalUniqueTargets ?? 0;
+    const cur = summary.currentAccountTargets ?? 0;
+    const settingsText =
+      total > 0
+        ? `記録: ${total.toLocaleString()} 人（全アカウント延べ ${summary.totalRecords.toLocaleString()} 件）`
+        : '記録なし（フォロー／リクエストすると自動記録されます）';
+    const settingsEl = document.getElementById('setting-follow-history-summary');
+    if (settingsEl) settingsEl.textContent = settingsText;
+    const settingsClearBtn = document.getElementById('btn-clear-follow-history-all') as HTMLButtonElement | null;
+    if (settingsClearBtn) settingsClearBtn.disabled = summary.totalRecords <= 0;
+
+    const modalEl = document.getElementById('follow-history-summary-text');
+    if (modalEl) {
+      if (total <= 0) {
+        modalEl.textContent = '記録なし（鍵垢への申請やフォローで自動記録）';
+      } else if (instanceId) {
+        modalEl.textContent = `このアカウント: ${cur.toLocaleString()} 人 · 全アカウント合計: ${total.toLocaleString()} 人`;
+      } else {
+        modalEl.textContent = `全アカウント合計: ${total.toLocaleString()} 人`;
+      }
+    }
+    const clearCurBtn = document.getElementById('btn-follow-history-clear-current') as HTMLButtonElement | null;
+    if (clearCurBtn) clearCurBtn.disabled = !instanceId || cur <= 0;
+    const clearAllBtn = document.getElementById('btn-follow-history-clear-all') as HTMLButtonElement | null;
+    if (clearAllBtn) clearAllBtn.disabled = summary.totalRecords <= 0;
+  } catch {
+    // ignore
+  }
+}
+
 async function openSettingsModal(): Promise<void> {
   if (!state.config) return;
   const s = state.config.settings;
@@ -1821,8 +1854,11 @@ async function openSettingsModal(): Promise<void> {
   const bottomInset = Math.max(0, Math.min(160, s.viewportBottomInset ?? 44));
   el<HTMLInputElement>('setting-bottom-inset').value = String(bottomInset);
   el<HTMLSpanElement>('setting-bottom-inset-val').textContent = String(bottomInset);
+  el<HTMLInputElement>('setting-share-follow-history').checked =
+    s.shareFollowHistoryAcrossAccounts !== false;
 
   el('settings-modal').classList.remove('hidden');
+  void refreshFollowHistorySummaryUi(getCounterTargetInfo().target?.instanceId);
   await syncOverlayToMain();
 }
 
@@ -1998,6 +2034,9 @@ function renderFollowModal(): void {
     followModalDraft.handleDirty = false;
   }
 
+  el<HTMLInputElement>('follow-modal-share-history').checked =
+    state.config.settings.shareFollowHistoryAcrossAccounts !== false;
+
   // PC・スマホ同期設定（背景 tab:runtime-updated で貼付済み・編集中の値を消さない）
   const fs = state.config.settings.followSync;
   if (fs) {
@@ -2095,6 +2134,7 @@ async function openFollowModal(): Promise<void> {
   }
   renderFollowModal();
   el('follow-modal').classList.remove('hidden');
+  void refreshFollowHistorySummaryUi(getCounterTargetInfo().target?.instanceId);
   if (followModalRefreshTimer !== null) {
     window.clearInterval(followModalRefreshTimer);
   }
@@ -2687,8 +2727,17 @@ function renderAll(): void {
   if (state.config?.settings.gesture) {
     gestureModal?.syncSettings(state.config.settings.gesture);
   }
-  if (!el('catalog-modal').classList.contains('hidden')) {
-    renderCatalog();
+  const catalogModal = el('catalog-modal');
+  if (!catalogModal.classList.contains('hidden')) {
+    const activeEl = document.activeElement;
+    const isEditingCatalogInput =
+      (activeEl instanceof HTMLInputElement ||
+        activeEl instanceof HTMLTextAreaElement ||
+        activeEl instanceof HTMLSelectElement) &&
+      catalogModal.contains(activeEl);
+    if (!isEditingCatalogInput) {
+      renderCatalog();
+    }
   }
 }
 
@@ -3194,6 +3243,63 @@ function bindEvents(): void {
     }
   });
 
+  // Follow history controls (Follow Counter modal & App Settings modal)
+  el<HTMLInputElement>('follow-modal-share-history').addEventListener('change', async (e) => {
+    const checked = (e.target as HTMLInputElement).checked;
+    try {
+      await omniApi.updateSettings({ shareFollowHistoryAcrossAccounts: checked });
+      showToast(
+        checked
+          ? '一度フォローしたユーザー履歴をアカウント間で共有します'
+          : 'フォロー履歴をアカウントごとに分離しました'
+      );
+    } catch (err) {
+      showToast(String(err));
+    }
+  });
+
+  const handleClearFollowHistory = async (
+    instanceId: string | undefined,
+    e: MouseEvent
+  ): Promise<void> => {
+    const btn = e.currentTarget as HTMLElement | null;
+    const isSingle = Boolean(instanceId);
+    const ok = await openConfirmDialog({
+      title: isSingle ? 'このアカウントのフォロー履歴を消去' : 'すべてのフォロー履歴を消去',
+      message: isSingle
+        ? 'このアカウントで記録された「一度フォロー／申請した相手」の履歴を消去しますか？\n※ この操作は取り消せません。'
+        : '全アカウントで記録された「一度フォロー／申請した相手」の履歴をすべて消去しますか？\n※ この操作は取り消せません。',
+      confirmLabel: '消去する',
+      danger: true,
+      anchorEl: btn,
+      anchorPoint: { x: e.clientX, y: e.clientY }
+    });
+    if (!ok) return;
+    try {
+      await omniApi.clearFollowHistory(isSingle ? 'current' : 'all', instanceId ?? null);
+      await refreshFollowHistorySummaryUi(getCounterTargetInfo().target?.instanceId);
+      showToast(
+        isSingle
+          ? 'このアカウントのフォロー履歴を消去しました'
+          : 'すべてのフォロー履歴を消去しました'
+      );
+    } catch (err) {
+      showToast(String(err));
+    }
+  };
+
+  el<HTMLButtonElement>('btn-follow-history-clear-current').addEventListener('click', (e) => {
+    const target = getCounterTargetInfo().target;
+    if (!target) return;
+    void handleClearFollowHistory(target.instanceId, e);
+  });
+  el<HTMLButtonElement>('btn-follow-history-clear-all').addEventListener('click', (e) => {
+    void handleClearFollowHistory(undefined, e);
+  });
+  el<HTMLButtonElement>('btn-clear-follow-history-all').addEventListener('click', (e) => {
+    void handleClearFollowHistory(undefined, e);
+  });
+
   // Confirm modal
   el<HTMLButtonElement>('btn-confirm-ok').addEventListener('click', () => void resolveConfirmDialog(true));
   el<HTMLButtonElement>('btn-confirm-cancel').addEventListener('click', () => void resolveConfirmDialog(false));
@@ -3229,7 +3335,8 @@ function bindEvents(): void {
       theme: el<HTMLSelectElement>('setting-theme').value as 'dark' | 'light',
       minimizeToTray: el<HTMLInputElement>('setting-minimize-tray').checked,
       sidebarWidth: Number(el<HTMLInputElement>('setting-sidebar-width').value),
-      viewportBottomInset: Number(el<HTMLInputElement>('setting-bottom-inset').value)
+      viewportBottomInset: Number(el<HTMLInputElement>('setting-bottom-inset').value),
+      shareFollowHistoryAcrossAccounts: el<HTMLInputElement>('setting-share-follow-history').checked
     });
     await closeSettingsModal();
     showToast('アプリ設定を保存しました');
@@ -3469,6 +3576,10 @@ function bindEvents(): void {
 
     if (!e.shiftKey && !e.altKey && key === 'w') {
       e.preventDefault();
+      if (state.gmailOpen) {
+        void omniApi.toggleGmail(false);
+        return;
+      }
       const active = getActiveInstance();
       const rt = active ? state.runtimeMap.get(active.instanceId) : undefined;
       if (active && rt?.activeTabId) {
@@ -3566,8 +3677,10 @@ async function bootstrap(): Promise<void> {
     state.runtimeMap.set(rt.instanceId, rt);
     renderSidebar();
     renderAccountBar();
-    renderToolbarAndViewport();
-    renderTabBar();
+    if (rt.instanceId === state.config?.settings.activeInstanceId) {
+      renderToolbarAndViewport();
+      renderTabBar();
+    }
   });
 
   omniApi.onJevUpdated((snap) => {

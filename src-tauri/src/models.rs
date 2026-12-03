@@ -143,6 +143,10 @@ fn default_follow_window_hours() -> u32 {
     DEFAULT_FOLLOW_WINDOW_HOURS
 }
 
+fn default_share_follow_history_across_accounts() -> bool {
+    true
+}
+
 pub fn default_header_account_scope() -> String {
     "all".to_string()
 }
@@ -233,6 +237,8 @@ pub struct AppSettings {
     pub viewport_bottom_inset: u32,
     #[serde(default = "default_follow_window_hours")]
     pub follow_window_hours: u32,
+    #[serde(default = "default_share_follow_history_across_accounts")]
+    pub share_follow_history_across_accounts: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub catalog_order: Vec<String>,
     #[serde(default)]
@@ -285,8 +291,12 @@ pub struct AppConfig {
     pub archived_instances: Vec<ArchivedInstance>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub window_bounds: Option<WindowBounds>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_follow_ledger_empty")]
     pub follow_ledger: FollowSyncLedger,
+}
+
+fn is_follow_ledger_empty(ledger: &FollowSyncLedger) -> bool {
+    ledger.accounts.is_empty()
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -329,6 +339,7 @@ pub struct UpdateSettingsPatch {
     pub header_account_scope: Option<String>,
     pub viewport_bottom_inset: Option<u32>,
     pub follow_window_hours: Option<u32>,
+    pub share_follow_history_across_accounts: Option<bool>,
     pub catalog_order: Option<Vec<String>>,
     pub gesture: Option<GestureSettings>,
     pub account_filter: Option<AccountFilterSettings>,

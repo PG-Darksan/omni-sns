@@ -381,6 +381,9 @@ pub struct AppStateInner {
     pub bounds_persist_gen: Arc<AtomicU64>,
     pub bounds_persist_worker_running: Arc<AtomicBool>,
     pub jev: crate::jev::JevService,
+    pub follow_history: crate::follow_history::FollowHistoryStore,
+    pub follow_history_flush_gen: Arc<AtomicU64>,
+    pub follow_history_flush_running: Arc<AtomicBool>,
     pub account_filter_live_by_tab: HashMap<String, AccountFilterLiveState>,
     #[cfg(windows)]
     pub gesture_host: Option<crate::gesture_win::GestureWinHost>,
@@ -413,7 +416,9 @@ impl SharedState {
             .map(|s| s.tabs.len())
             .unwrap_or(0);
         let top_h = top_header_height(settings_init.header_collapsed, init_tab_count);
+        let follow_history_path = config_dir.join("omni-sns-follow-history.json");
         let jev = crate::jev::JevService::new(config_dir);
+        let follow_history = crate::follow_history::FollowHistoryStore::new(follow_history_path);
         Self {
             inner: Arc::new(Mutex::new(AppStateInner {
                 store,
@@ -445,6 +450,9 @@ impl SharedState {
                 bounds_persist_gen: Arc::new(AtomicU64::new(0)),
                 bounds_persist_worker_running: Arc::new(AtomicBool::new(false)),
                 jev,
+                follow_history,
+                follow_history_flush_gen: Arc::new(AtomicU64::new(0)),
+                follow_history_flush_running: Arc::new(AtomicBool::new(false)),
                 account_filter_live_by_tab: HashMap::new(),
                 #[cfg(windows)]
                 gesture_host: None,
@@ -453,15 +461,24 @@ impl SharedState {
         }
     }
 
-    pub fn build_all_runtime_states(guard: &AppStateInner) -> Vec<TabRuntimeState> {
-        let mut out = Vec::new();
-        for inst in guard.store.get_instances() {
+    pub fn build_all_runtime_states_with_instances(
+        guard: &AppStateInner,
+        instances: &[ServiceInstance],
+    ) -> Vec<TabRuntimeState> {
+        let mut out = Vec::with_capacity(instances.len());
+        for inst in instances {
             if let Some(st) = guard.services.get(&inst.instance_id) {
                 let cross = guard.cross_site_identities.get(&inst.instance_id);
-                out.push(st.to_runtime_state(&inst, cross));
+                out.push(st.to_runtime_state(inst, cross));
             }
         }
         out
+    }
+
+    #[allow(dead_code)]
+    pub fn build_all_runtime_states(guard: &AppStateInner) -> Vec<TabRuntimeState> {
+        let instances = guard.store.get_instances();
+        Self::build_all_runtime_states_with_instances(guard, &instances)
     }
 
     pub fn open_webview_count(guard: &AppStateInner) -> usize {
@@ -750,23 +767,341 @@ fn handle_account_filter_message_from_tab(
     }
 }
 
-pub fn emit_state_updated(app: &AppHandle, shared: &SharedState) {
+fn build_follow_history_actor_labels(guard: &AppStateInner) -> HashMap<String, String> {
+    let mut labels = HashMap::new();
+    let cfg = guard.store.get_config_for_ipc();
+    let mut add_inst = |inst: &ServiceInstance| {
+        let lbl = if let Some(ref h) = inst.detected_handle {
+            let trimmed = h.trim().trim_start_matches('@');
+            if !trimmed.is_empty() {
+                format!("@{trimmed}")
+            } else {
+                inst.account_label
+                    .clone()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| inst.name.clone())
+            }
+        } else {
+            inst.account_label
+                .clone()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| inst.name.clone())
+        };
+        labels.insert(inst.instance_id.clone(), lbl);
+    };
+    for inst in &cfg.instances {
+        add_inst(inst);
+    }
+    for arch in &cfg.archived_instances {
+        labels.entry(arch.instance.instance_id.clone()).or_insert_with(|| {
+            if let Some(ref h) = arch.instance.detected_handle {
+                let trimmed = h.trim().trim_start_matches('@');
+                if !trimmed.is_empty() {
+                    return format!("@{trimmed}");
+                }
+            }
+            arch.instance
+                .account_label
+                .clone()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| arch.instance.name.clone())
+        });
+    }
+    labels
+}
+
+fn schedule_follow_history_flush(shared: &SharedState) {
+    let (gen_arc, running_arc) = {
+        let guard = shared.inner.lock().unwrap();
+        let g = guard.follow_history_flush_gen.clone();
+        let r = guard.follow_history_flush_running.clone();
+        g.fetch_add(1, Ordering::SeqCst);
+        (g, r)
+    };
+    if running_arc
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return;
+    }
+    let shared_bg = shared.clone();
+    let running_bg = running_arc.clone();
+    let spawn_res = std::thread::Builder::new()
+        .name("omnisns-fh-flush".to_string())
+        .spawn(move || loop {
+            let target_gen = gen_arc.load(Ordering::SeqCst);
+            for _ in 0..15 {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                if shared_bg.inner.lock().unwrap().is_quitting {
+                    let mut g = shared_bg.inner.lock().unwrap();
+                    g.follow_history.flush_if_dirty();
+                    running_bg.store(false, Ordering::Release);
+                    return;
+                }
+                if gen_arc.load(Ordering::SeqCst) != target_gen {
+                    break;
+                }
+            }
+            if gen_arc.load(Ordering::SeqCst) != target_gen {
+                continue;
+            }
+            {
+                let mut g = shared_bg.inner.lock().unwrap();
+                if gen_arc.load(Ordering::SeqCst) == target_gen {
+                    g.follow_history.flush_if_dirty();
+                }
+            }
+            running_bg.store(false, Ordering::Release);
+            if gen_arc.load(Ordering::SeqCst) != target_gen
+                && running_bg
+                    .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                    .is_ok()
+            {
+                continue;
+            }
+            break;
+        });
+    if spawn_res.is_err() {
+        running_arc.store(false, Ordering::Release);
+        let mut g = shared.inner.lock().unwrap();
+        g.follow_history.flush_if_dirty();
+    }
+}
+
+fn push_follow_history_to_webview(
+    app: &AppHandle,
+    shared: &SharedState,
+    instance_id: &str,
+    label: &str,
+    platform_key: &str,
+    cleared: bool,
+) {
     let payload = {
         let guard = shared.inner.lock().unwrap();
-        crate::models::StateUpdatedPayload {
-            config: guard.store.get_config(),
-            runtime_states: SharedState::build_all_runtime_states(&guard),
+        let share = guard
+            .store
+            .get_settings()
+            .share_follow_history_across_accounts;
+        let actor_labels = build_follow_history_actor_labels(&guard);
+        guard.follow_history.build_js_snapshot(
+            platform_key,
+            instance_id,
+            share,
+            &actor_labels,
+            cleared,
+        )
+    };
+    if let Some(wv) = app.get_webview(label) {
+        let js = format!(
+            "window.__omniFollowHistoryApply && window.__omniFollowHistoryApply({payload});"
+        );
+        let _ = wv.eval(&js);
+    }
+}
+
+pub fn sync_follow_history_to_all_tabs(app: &AppHandle, shared: &SharedState, cleared: bool) {
+    let pushes: Vec<(String, serde_json::Value)> = {
+        let guard = shared.inner.lock().unwrap();
+        let share = guard
+            .store
+            .get_settings()
+            .share_follow_history_across_accounts;
+        let actor_labels = build_follow_history_actor_labels(&guard);
+        let mut out = Vec::new();
+        for (inst_id, svc) in &guard.services {
+            for tab in &svc.tabs {
+                let Some(ref label) = tab.webview_label else {
+                    continue;
+                };
+                let pkey = crate::follow_history::detect_platform_key_from_url(&tab.current_url)
+                    .unwrap_or_default();
+                if pkey.is_empty() && !cleared {
+                    continue;
+                }
+                let payload = guard.follow_history.build_js_snapshot(
+                    &pkey,
+                    inst_id,
+                    share,
+                    &actor_labels,
+                    cleared,
+                );
+                out.push((label.clone(), payload));
+            }
+        }
+        out
+    };
+    for (label, payload) in pushes {
+        if let Some(wv) = app.get_webview(&label) {
+            let js = format!(
+                "window.__omniFollowHistoryApply && window.__omniFollowHistoryApply({payload});"
+            );
+            let _ = wv.eval(&js);
+        }
+    }
+}
+
+pub fn get_follow_history_summary(
+    shared: &SharedState,
+    instance_id: Option<&str>,
+) -> crate::follow_history::FollowHistorySummary {
+    let guard = shared.inner.lock().unwrap();
+    let effective_id = instance_id.or(guard.active_instance_id.as_deref());
+    guard.follow_history.summary(effective_id)
+}
+
+pub fn clear_follow_history(
+    app: &AppHandle,
+    shared: &SharedState,
+    scope: &str,
+    instance_id: Option<&str>,
+) -> crate::follow_history::FollowHistorySummary {
+    let summary = {
+        let mut guard = shared.inner.lock().unwrap();
+        let target_id = instance_id
+            .map(|s| s.to_string())
+            .or_else(|| guard.active_instance_id.clone());
+        if scope == "current" {
+            if let Some(ref aid) = target_id {
+                guard.follow_history.clear_actor(aid);
+            }
+        } else {
+            guard.follow_history.clear_all();
+        }
+        guard.follow_history.summary(target_id.as_deref())
+    };
+    sync_follow_history_to_all_tabs(app, shared, true);
+    summary
+}
+
+fn handle_follow_history_message_from_tab(
+    app: &AppHandle,
+    shared: &SharedState,
+    instance_id: &str,
+    wv_label: &str,
+    verified_source_url: &str,
+    raw_msg: &str,
+) {
+    let Some(platform_key) = crate::follow_history::detect_platform_key_from_url(verified_source_url)
+    else {
+        return;
+    };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(raw_msg) else {
+        return;
+    };
+    let msg_type = v.get("type").and_then(|x| x.as_str()).unwrap_or("");
+    match msg_type {
+        "omnisns:follow-history-get" => {
+            push_follow_history_to_webview(app, shared, instance_id, wv_label, &platform_key, false);
+        }
+        "omnisns:follow-history-record" => {
+            let targets: Vec<crate::follow_history::FollowHistoryTargetInput> = v
+                .get("targets")
+                .cloned()
+                .and_then(|t| serde_json::from_value(t).ok())
+                .unwrap_or_default();
+            if targets.is_empty() {
+                return;
+            }
+            let now_secs = crate::follow_history::now_unix_secs();
+            let (deltas, needs_flush): (Vec<(String, serde_json::Value)>, bool) = {
+                let mut guard = shared.inner.lock().unwrap();
+                let changed = guard.follow_history.record_targets(
+                    &platform_key,
+                    instance_id,
+                    &targets,
+                    now_secs,
+                );
+                if changed.is_empty() {
+                    (Vec::new(), false)
+                } else {
+                    let share = guard
+                        .store
+                        .get_settings()
+                        .share_follow_history_across_accounts;
+                    let actor_labels = build_follow_history_actor_labels(&guard);
+                    let mut out = Vec::new();
+                    for (other_inst_id, svc) in &guard.services {
+                        for tab in &svc.tabs {
+                            let Some(ref label) = tab.webview_label else {
+                                continue;
+                            };
+                            if label == wv_label {
+                                continue;
+                            }
+                            let tab_pkey = crate::follow_history::detect_platform_key_from_url(
+                                &tab.current_url,
+                            );
+                            if tab_pkey.as_deref() != Some(platform_key.as_str()) {
+                                continue;
+                            }
+                            if let Some(delta) = guard.follow_history.build_js_delta_for_viewer(
+                                &platform_key,
+                                instance_id,
+                                other_inst_id,
+                                share,
+                                &changed,
+                                &actor_labels,
+                            ) {
+                                out.push((label.clone(), delta));
+                            }
+                        }
+                    }
+                    (out, true)
+                }
+            };
+            if needs_flush {
+                schedule_follow_history_flush(shared);
+            }
+            for (label, delta) in deltas {
+                if let Some(wv) = app.get_webview(&label) {
+                    let js = format!(
+                        "window.__omniFollowHistoryDelta && window.__omniFollowHistoryDelta({delta});"
+                    );
+                    let _ = wv.eval(&js);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+pub fn emit_state_updated(app: &AppHandle, shared: &SharedState) {
+    let (payload, window_title) = {
+        let guard = shared.inner.lock().unwrap();
+        let cfg = guard.store.get_config_for_ipc();
+        let runtime_states =
+            SharedState::build_all_runtime_states_with_instances(&guard, &cfg.instances);
+        let mut total_unread: u32 = 0;
+        for inst in &cfg.instances {
+            if !inst.notifications_enabled {
+                continue;
+            }
+            if let Some(svc) = guard.services.get(&inst.instance_id) {
+                total_unread = total_unread.saturating_add(svc.effective_unread_count());
+            }
+        }
+        let title = if total_unread > 0 {
+            format!("({total_unread}) OmniSNS")
+        } else {
+            "OmniSNS".to_string()
+        };
+        let payload = crate::models::StateUpdatedPayload {
+            config: cfg,
+            runtime_states,
             closed_tabs_count: guard.closed_tabs.len(),
             gmail_open: guard.gmail_open,
             gmail_runtime: guard.gmail_tab.as_ref().map(|t| t.to_info()),
             account_filter_live: active_account_filter_live_inner(&guard),
-        }
+        };
+        (payload, title)
     };
 
     let _ = app.emit_to(EventTarget::webview("shell"), "app:state-updated", payload);
     emit_jev_updated(app, shared);
     emit_account_filter_updated(app, shared);
-    update_window_title(app, shared);
+    if let Some(win) = app.get_window("main") {
+        let _ = win.set_title(&window_title);
+    }
 }
 
 pub fn get_jev_snapshot(shared: &SharedState) -> crate::jev::JevStateSnapshot {
@@ -943,8 +1278,11 @@ fn handle_jev_message_from_tab(
             let shared_bg = shared.clone();
             let label_bg = wv_label.to_string();
             std::thread::spawn(move || {
-                emit_jev_updated(&app_bg, &shared_bg);
-                let result = jev.judge_accounts_blocking(candidates);
+                let app_start = app_bg.clone();
+                let shared_start = shared_bg.clone();
+                let result = jev.judge_accounts_blocking_with_notify(candidates, move || {
+                    emit_jev_updated(&app_start, &shared_start);
+                });
                 let req_json = serde_json::to_string(&req_id).unwrap_or_else(|_| "\"\"".into());
                 let res_json = serde_json::to_string(&result).unwrap_or_else(|_| "{}".into());
                 if let Some(wv) = app_bg.get_webview(&label_bg) {
@@ -1190,6 +1528,8 @@ pub fn sync_instances_ex(app: &AppHandle, shared: &SharedState, purge_profiles: 
             if let Some(svc) = guard.services.remove(id) {
                 for tab in svc.tabs {
                     guard.pending_tab_nav.remove(&tab.tab_id);
+                    guard.account_filter_live_by_tab.remove(&tab.tab_id);
+                    guard.jev.remove_live_tab_state(&tab.tab_id);
                     if guard.creating_tabs.contains_key(&tab.tab_id) {
                         had_live = true;
                     }
@@ -1951,6 +2291,9 @@ pub fn close_subtab(
                 }
                 (removed, needs_create)
             };
+            guard.pending_tab_nav.remove(&removed.tab_id);
+            guard.account_filter_live_by_tab.remove(&removed.tab_id);
+            guard.jev.remove_live_tab_state(&removed.tab_id);
             persist_service_tabs(&mut guard, instance_id);
             push_closed_entry(
                 &mut guard,
@@ -1978,6 +2321,7 @@ pub fn close_subtab(
                 if tab.is_sleeping && tab.webview_label.is_none() && !creating_first {
                     return None;
                 }
+                let slept_tid = tab.tab_id.clone();
                 let label = tab.webview_label.take();
                 let prev_url = tab.current_url.clone();
                 let prev_title = tab.title.clone();
@@ -1992,9 +2336,12 @@ pub fn close_subtab(
                 tab.load_error = None;
                 tab.current_url = inst.url.clone();
                 tab.title = inst.name.clone();
-                Some((label, prev_url, prev_title))
+                Some((slept_tid, label, prev_url, prev_title))
             });
-            if let Some((closed_label, prev_url, prev_title)) = closed_info {
+            if let Some((slept_tid, closed_label, prev_url, prev_title)) = closed_info {
+                guard.pending_tab_nav.remove(&slept_tid);
+                guard.account_filter_live_by_tab.remove(&slept_tid);
+                guard.jev.remove_live_tab_state(&slept_tid);
                 persist_service_tabs(&mut guard, instance_id);
                 push_closed_entry(
                     &mut guard,
@@ -2099,6 +2446,8 @@ pub fn close_other_subtabs(
         }
         for tid in closed_tab_ids {
             guard.pending_tab_nav.remove(&tid);
+            guard.account_filter_live_by_tab.remove(&tid);
+            guard.jev.remove_live_tab_state(&tid);
         }
         let closed_count = closed_entries.len();
         for entry in closed_entries {
@@ -2912,6 +3261,11 @@ fn attach_windows_handlers(
     let tid_af = tid.clone();
     let label_af = wv_label.clone();
 
+    let app_fh = app.clone();
+    let shared_fh = shared.clone();
+    let id_fh = instance_id.clone();
+    let label_fh = wv_label.clone();
+
     let app_ts = app.clone();
     let shared_ts = shared.clone();
     let id_ts = instance_id.clone();
@@ -3305,6 +3659,16 @@ fn attach_windows_handlers(
         on_account_filter_message: Arc::new(move |raw_msg| {
             handle_account_filter_message_from_tab(&app_af, &shared_af, &tid_af, &label_af, &raw_msg);
         }),
+        on_follow_history_message: Arc::new(move |verified_url, raw_msg| {
+            handle_follow_history_message_from_tab(
+                &app_fh,
+                &shared_fh,
+                &id_fh,
+                &label_fh,
+                &verified_url,
+                &raw_msg,
+            );
+        }),
         on_title_sync: Arc::new(move |synced_title, unread_override, cleared, js_raw_unread| {
             let clean_title = if synced_title.trim().is_empty() {
                 fallback_name_ts.clone()
@@ -3442,6 +3806,8 @@ pub fn sleep_tab(app: &AppHandle, shared: &SharedState, instance_id: &str) {
         }
         for tid in tab_ids {
             guard.pending_tab_nav.remove(&tid);
+            guard.account_filter_live_by_tab.remove(&tid);
+            guard.jev.remove_live_tab_state(&tid);
         }
         out
     };
@@ -3453,16 +3819,20 @@ pub fn sleep_tab(app: &AppHandle, shared: &SharedState, instance_id: &str) {
     }
     refresh_attached_view(app, shared);
     emit_runtime_updated(app, shared, instance_id);
+    emit_jev_updated(app, shared);
+    emit_account_filter_updated(app, shared);
 }
 
 pub fn destroy_all_views(app: &AppHandle, shared: &SharedState) {
     let labels: Vec<String> = {
         let mut guard = shared.inner.lock().unwrap();
+        guard.follow_history.flush_if_dirty();
         guard.active_instance_id = None;
         guard.gmail_open = false;
         guard.gmail_creating_label = None;
         guard.creating_tabs.clear();
         guard.pending_tab_nav.clear();
+        guard.account_filter_live_by_tab.clear();
         let mut out = Vec::new();
         if let Some(ref mut gt) = guard.gmail_tab {
             gt.creation_epoch = gt.creation_epoch.wrapping_add(1);
@@ -3635,14 +4005,10 @@ fn create_gmail_webview(app: &AppHandle, shared: &SharedState) {
         return;
     };
 
-    let Ok(parsed_url) = url::Url::parse(GMAIL_HOME_URL) else {
-        return;
-    };
-
     let gen = WEBVIEW_GEN.fetch_add(1, Ordering::Relaxed);
     let label = format!("gmail-{gen}");
 
-    let Some((bounds, profile_dir, chrome_ver, start_offscreen, my_epoch)) = ({
+    let Some((bounds, profile_dir, chrome_ver, start_offscreen, my_epoch, target_url_raw)) = ({
         let mut guard = shared.inner.lock().unwrap();
         if guard.is_quitting || guard.gmail_creating_label.is_some() {
             None
@@ -3652,6 +4018,11 @@ fn create_gmail_webview(app: &AppHandle, shared: &SharedState) {
             } else {
                 let epoch = tab.creation_epoch;
                 let start_offscreen = guard.overlay_visible || !guard.gmail_open;
+                let desired = if tab.current_url.trim().is_empty() {
+                    GMAIL_HOME_URL.to_string()
+                } else {
+                    tab.current_url.clone()
+                };
                 guard.gmail_creating_label = Some(label.clone());
                 Some((
                     guard.bounds,
@@ -3659,12 +4030,25 @@ fn create_gmail_webview(app: &AppHandle, shared: &SharedState) {
                     guard.chrome_version.clone(),
                     start_offscreen,
                     epoch,
+                    desired,
                 ))
             }
         } else {
             None
         }
     }) else {
+        return;
+    };
+
+    let parsed_url = url::Url::parse(&target_url_raw)
+        .ok()
+        .filter(|u| matches!(u.scheme(), "http" | "https") && !is_internal_tauri_url(u))
+        .or_else(|| url::Url::parse(GMAIL_HOME_URL).ok());
+    let Some(parsed_url) = parsed_url else {
+        let mut guard = shared.inner.lock().unwrap();
+        if guard.gmail_creating_label.as_deref() == Some(label.as_str()) {
+            guard.gmail_creating_label = None;
+        }
         return;
     };
 
@@ -3686,6 +4070,9 @@ fn create_gmail_webview(app: &AppHandle, shared: &SharedState) {
     #[cfg(not(windows))]
     let gmail_builder_url = parsed_url;
 
+    #[cfg(windows)]
+    let gmail_bridge_token = crate::platform_win::generate_bridge_token();
+
     #[allow(unused_mut)]
     let mut builder = WebviewBuilder::new(&label, WebviewUrl::External(gmail_builder_url))
         .data_directory(profile_dir)
@@ -3702,7 +4089,9 @@ fn create_gmail_webview(app: &AppHandle, shared: &SharedState) {
     {
         builder = builder
             .additional_browser_args(WEBVIEW2_FAST_BROWSER_ARGS)
-            .initialization_script(crate::platform_win::LONG_PRESS_NEW_TAB_JS);
+            .initialization_script(&crate::platform_win::build_long_press_new_tab_js(
+                &gmail_bridge_token,
+            ));
     }
 
     let builder = builder
@@ -3984,6 +4373,7 @@ fn create_gmail_webview(app: &AppHandle, shared: &SharedState) {
             }),
             on_jev_message: Arc::new(move |_| {}),
             on_account_filter_message: Arc::new(move |_| {}),
+            on_follow_history_message: Arc::new(move |_, _| {}),
             on_title_sync: Arc::new(move |_, _, _, _| {}),
         };
 
@@ -3994,8 +4384,8 @@ fn create_gmail_webview(app: &AppHandle, shared: &SharedState) {
                 false,
                 1.0,
                 &ua_owned,
-                String::new(),
-                String::new(),
+                gmail_bridge_token,
+                GMAIL_HOME_URL.to_string(),
                 Some(gmail_target_url_str),
                 callbacks,
             );
@@ -4860,6 +5250,14 @@ pub fn sync_cloud_gist_once_blocking(
     app: &AppHandle,
     shared: &SharedState,
 ) -> Result<FollowSyncSettings, String> {
+    sync_cloud_gist_once_blocking_ex(app, shared, false)
+}
+
+pub fn sync_cloud_gist_once_blocking_ex(
+    app: &AppHandle,
+    shared: &SharedState,
+    silent_periodic: bool,
+) -> Result<FollowSyncSettings, String> {
     // 定期同期・デバウンス同期・手動同期を直列化し、重複 Gist 作成や GET->PATCH 競合を防止
     let _sync_guard = shared
         .cloud_sync_lock
@@ -4888,32 +5286,44 @@ pub fn sync_cloud_gist_once_blocking(
     match crate::follow_sync::sync_with_github_gist(&token, &gist_id, &local_ledger, &today) {
         Ok((resolved_gist_id, merged_ledger, _remote_changed)) => {
             let now = crate::follow_sync::now_unix_secs();
-            let updated_settings = {
+            let (updated_settings, should_emit) = {
                 let mut guard = shared.inner.lock().unwrap();
                 // 同期実行中にユーザーが Token / Gist ID を変更した場合は古い結果を破棄する
                 if config_gen_arc.load(Ordering::SeqCst) != config_gen_before {
                     return Ok(guard.store.get_follow_sync_settings());
                 }
-                let _ = guard.store.merge_follow_ledger(&merged_ledger);
-                guard.store.set_follow_sync_status(
+                let data_changed = guard.store.merge_follow_ledger(&merged_ledger);
+                let (st, status_changed) = guard.store.set_follow_sync_status_with_persist(
                     Some(resolved_gist_id),
                     "クラウド同期完了".to_string(),
                     Some(now),
-                )
+                    !silent_periodic || data_changed,
+                );
+                (st, !silent_periodic || data_changed || status_changed)
             };
-            emit_state_updated(app, shared);
+            if should_emit {
+                emit_state_updated(app, shared);
+            }
             Ok(updated_settings)
         }
         Err(err) => {
-            {
+            let should_emit = {
                 let mut guard = shared.inner.lock().unwrap();
                 if config_gen_arc.load(Ordering::SeqCst) == config_gen_before {
-                    guard
-                        .store
-                        .set_follow_sync_status(None, format!("同期エラー: {err}"), None);
+                    let (_, status_changed) = guard.store.set_follow_sync_status_with_persist(
+                        None,
+                        format!("同期エラー: {err}"),
+                        None,
+                        !silent_periodic,
+                    );
+                    !silent_periodic || status_changed
+                } else {
+                    false
                 }
+            };
+            if should_emit {
+                emit_state_updated(app, shared);
             }
-            emit_state_updated(app, shared);
             Err(err)
         }
     }

@@ -461,7 +461,6 @@ impl JevService {
         }
     }
 
-    #[allow(dead_code)]
     pub fn remove_live_tab_state(&self, tab_id: &str) {
         let mut g = self.inner.lock().unwrap();
         g.live_by_tab.remove(tab_id);
@@ -474,9 +473,19 @@ impl JevService {
 
     /// 候補アカウント群が現在の自由入力分類に一致するかを判定し、`username -> bool` を返す。
     /// ブロッキング通信を含むため、呼び出し元はバックグラウンドスレッドで実行する。
+    #[allow(dead_code)]
     pub fn judge_accounts_blocking(
         &self,
         candidates: Vec<JevAccountCandidate>,
+    ) -> HashMap<String, bool> {
+        self.judge_accounts_blocking_with_notify(candidates, || {})
+    }
+
+    /// 実際に API 問い合わせを開始した直後（`checking_requests` 加算後）に `on_checking_started` を呼ぶ。
+    pub fn judge_accounts_blocking_with_notify<F: FnOnce()>(
+        &self,
+        candidates: Vec<JevAccountCandidate>,
+        on_checking_started: F,
     ) -> HashMap<String, bool> {
         let (api_key, enabled, category, threshold) = {
             let g = self.inner.lock().unwrap();
@@ -526,6 +535,7 @@ impl JevService {
             let mut g = self.inner.lock().unwrap();
             g.checking_requests += 1;
         }
+        on_checking_started();
 
         let batches: Vec<Vec<JevAccountCandidate>> = pending
             .chunks(JEV_BATCH_SIZE)
@@ -573,7 +583,7 @@ impl JevService {
                 merged
             };
 
-        {
+        let cache_snapshot = {
             let mut g = self.inner.lock().unwrap();
             g.checking_requests = g.checking_requests.saturating_sub(1);
             let ts = now_unix_secs();
@@ -596,9 +606,14 @@ impl JevService {
                 }
             }
             if cache_dirty {
-                let cache_path = g.cache_path.clone();
-                trim_and_save_cache(&cache_path, &mut g.cache);
+                trim_cache_in_memory(&mut g.cache);
+                Some((g.cache_path.clone(), g.cache.clone()))
+            } else {
+                None
             }
+        };
+        if let Some((cache_path, cache_copy)) = cache_snapshot {
+            save_cache_atomic(&cache_path, &cache_copy);
         }
 
         result
@@ -720,15 +735,38 @@ impl JevService {
         batch: &[JevAccountCandidate],
     ) -> HashMap<usize, PreparedAvatar> {
         let mut out = HashMap::new();
+        let mut need_download: Vec<(usize, &JevAccountCandidate)> = Vec::new();
         for (i, c) in batch.iter().enumerate() {
-            if let Some(av) = self.resolve_avatar(c) {
+            if let Some(av) = self.resolve_avatar_fast(c) {
                 out.insert(i, av);
+            } else if !c.avatar_url.trim().is_empty() {
+                need_download.push((i, c));
             }
         }
+        if need_download.len() <= 1 {
+            for (i, c) in need_download {
+                if let Some(av) = self.resolve_avatar_remote(c) {
+                    out.insert(i, av);
+                }
+            }
+            return out;
+        }
+        // 最大 JEV_BATCH_SIZE(8) 件のアイコン取得を並列実行してバッチ遅延を短縮する
+        std::thread::scope(|s| {
+            let handles: Vec<_> = need_download
+                .into_iter()
+                .map(|(i, c)| s.spawn(move || (i, self.resolve_avatar_remote(c))))
+                .collect();
+            for h in handles {
+                if let Ok((i, Some(av))) = h.join() {
+                    out.insert(i, av);
+                }
+            }
+        });
         out
     }
 
-    fn resolve_avatar(&self, c: &JevAccountCandidate) -> Option<PreparedAvatar> {
+    fn resolve_avatar_fast(&self, c: &JevAccountCandidate) -> Option<PreparedAvatar> {
         let id = c.avatar_id();
         if !id.is_empty() {
             let g = self.inner.lock().unwrap();
@@ -736,7 +774,6 @@ impl JevService {
                 return Some(hit.clone());
             }
         }
-
         if let Some(clean_b64) = clean_base64(c.avatar_base64.as_deref()) {
             let av = PreparedAvatar {
                 base64: clean_b64,
@@ -747,12 +784,16 @@ impl JevService {
             }
             return Some(av);
         }
+        None
+    }
 
+    fn resolve_avatar_remote(&self, c: &JevAccountCandidate) -> Option<PreparedAvatar> {
         let raw_url = c.avatar_url.trim();
         if raw_url.is_empty() {
             return None;
         }
         let av = download_and_prepare_avatar(raw_url)?;
+        let id = c.avatar_id();
         if !id.is_empty() {
             self.put_avatar_memory(&id, av.clone());
         }
@@ -1142,23 +1183,87 @@ pub fn make_solid_png(width: u32, height: u32) -> Vec<u8> {
     out.into_inner()
 }
 
+pub fn is_safe_public_avatar_url(raw_url: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(raw_url.trim()) else {
+        return false;
+    };
+    if parsed.scheme() != "https" {
+        return false;
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return false;
+    }
+    let Some(host) = parsed.host() else {
+        return false;
+    };
+    match host {
+        url::Host::Ipv4(ip) => is_public_ipv4(ip),
+        url::Host::Ipv6(ip) => is_public_ipv6(ip),
+        url::Host::Domain(dom) => {
+            let lower = dom.trim_end_matches('.').to_ascii_lowercase();
+            if lower.is_empty()
+                || lower == "localhost"
+                || lower.ends_with(".localhost")
+                || lower.ends_with(".local")
+                || lower.ends_with(".internal")
+                || lower.ends_with(".home.arpa")
+                || !lower.contains('.')
+            {
+                return false;
+            }
+            true
+        }
+    }
+}
+
+fn is_public_ipv4(ip: std::net::Ipv4Addr) -> bool {
+    let [a, b, _, _] = ip.octets();
+    !(ip.is_private()
+        || ip.is_loopback()
+        || ip.is_link_local()
+        || ip.is_broadcast()
+        || ip.is_documentation()
+        || ip.is_unspecified()
+        || ip.is_multicast()
+        || a == 0
+        || (a == 100 && (64..=127).contains(&b)) // CGNAT 100.64.0.0/10
+        || a >= 240)
+}
+
+fn is_public_ipv6(ip: std::net::Ipv6Addr) -> bool {
+    if let Some(v4) = ip.to_ipv4_mapped() {
+        return is_public_ipv4(v4);
+    }
+    let seg0 = ip.segments()[0];
+    let is_unique_local = (seg0 & 0xfe00) == 0xfc00;
+    let is_link_local = (seg0 & 0xffc0) == 0xfe80;
+    !(ip.is_loopback()
+        || ip.is_unspecified()
+        || ip.is_multicast()
+        || is_unique_local
+        || is_link_local)
+}
+
 pub fn resize_avatar_bytes_to_320_png(raw: &[u8]) -> Option<PreparedAvatar> {
     let decoded = image::load_from_memory(raw).ok()?;
     let (sw, sh) = decoded.dimensions();
-    if sw == 0 || sh == 0 {
+    if sw == 0 || sh == 0 || sw > 16_384 || sh > 16_384 || (sw as u64) * (sh as u64) > 64_000_000 {
         return None;
     }
     let target = JEV_AVATAR_TARGET_PX;
-    let scale = (target as f64 / sw as f64).max(target as f64 / sh as f64);
-    let rw = ((sw as f64 * scale).round() as u32).max(target);
-    let rh = ((sh as f64 * scale).round() as u32).max(target);
-    let resized = decoded.resize_exact(rw, rh, FilterType::Triangle).to_rgba8();
-    let cx = (rw.saturating_sub(target)) / 2;
-    let cy = (rh.saturating_sub(target)) / 2;
+    // 極端な縦横比（例: 1x4000）でリサイズ時に巨大バッファ確保（OOM）が起きないよう、
+    // 先に中央の正方形領域を切り出してから 320x320 へリサイズする。
+    let side = sw.min(sh);
+    let crop_x = (sw - side) / 2;
+    let crop_y = (sh - side) / 2;
+    let cropped = decoded.crop_imm(crop_x, crop_y, side, side);
+    let resized = cropped
+        .resize_exact(target, target, FilterType::Triangle)
+        .to_rgba8();
     let mut canvas = RgbImage::from_pixel(target, target, Rgb([255, 255, 255]));
     for y in 0..target {
         for x in 0..target {
-            let p = resized.get_pixel(cx + x, cy + y);
+            let p = resized.get_pixel(x, y);
             let a = p[3] as u32;
             let inv = 255 - a;
             let r = ((p[0] as u32 * a + 255 * inv) / 255) as u8;
@@ -1177,10 +1282,10 @@ pub fn resize_avatar_bytes_to_320_png(raw: &[u8]) -> Option<PreparedAvatar> {
 }
 
 fn download_and_prepare_avatar(raw_url: &str) -> Option<PreparedAvatar> {
-    let parsed = url::Url::parse(raw_url.trim()).ok()?;
-    if parsed.scheme() != "https" && parsed.scheme() != "http" {
+    if !is_safe_public_avatar_url(raw_url) {
         return None;
     }
+    let parsed = url::Url::parse(raw_url.trim()).ok()?;
     let host_lower = parsed.host_str().unwrap_or("").to_ascii_lowercase();
     let referer = if host_lower.contains("tiktok")
         || host_lower.contains("musical.ly")
@@ -1204,6 +1309,17 @@ fn download_and_prepare_avatar(raw_url: &str) -> Option<PreparedAvatar> {
 
     #[cfg(windows)]
     {
+        use std::net::ToSocketAddrs;
+        let port = parsed.port_or_known_default().unwrap_or(443);
+        let addrs: Vec<_> = (host_lower.as_str(), port).to_socket_addrs().ok()?.collect();
+        if addrs.is_empty()
+            || !addrs.iter().all(|addr| match addr.ip() {
+                std::net::IpAddr::V4(v4) => is_public_ipv4(v4),
+                std::net::IpAddr::V6(v6) => is_public_ipv6(v6),
+            })
+        {
+            return None;
+        }
         let mut headers = vec![
             ("Accept", "image/jpeg,image/png,image/webp,image/*,*/*;q=0.8"),
             (
@@ -1234,8 +1350,16 @@ fn post_system_one(
     body: &Value,
     include_image_header: bool,
 ) -> Result<(u16, String), String> {
+    let trimmed_key = api_key.trim();
+    if trimmed_key.is_empty()
+        || trimmed_key
+            .bytes()
+            .any(|b| b <= 0x20 || b == 0x7F)
+    {
+        return Err("API キーに無効な制御文字・空白が含まれています".to_string());
+    }
     let body_str = serde_json::to_string(body).map_err(|e| e.to_string())?;
-    let auth = format!("Bearer {}", api_key.trim());
+    let auth = format!("Bearer {trimmed_key}");
     let mut headers: Vec<(&str, &str)> = vec![
         ("Content-Type", "application/json"),
         ("Authorization", auth.as_str()),
@@ -1271,6 +1395,56 @@ fn push_recent_category(list: &mut Vec<String>, category: &str) {
     }
 }
 
+fn write_file_atomic(path: &PathBuf, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let temp_name = format!(
+        ".{}.{}.{}.tmp",
+        path.file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("jev.json"),
+        std::process::id(),
+        NONCE_COUNTER.fetch_add(1, Ordering::Relaxed)
+    );
+    let temp_path = path.with_file_name(temp_name);
+    let write_res = (|| -> std::io::Result<()> {
+        let mut f = fs::File::create(&temp_path)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        Ok(())
+    })();
+    if let Err(e) = write_res {
+        let _ = fs::remove_file(&temp_path);
+        return Err(e);
+    }
+    #[cfg(windows)]
+    {
+        use windows::Win32::Storage::FileSystem::{
+            MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
+        };
+        use windows_core::HSTRING;
+        let src = HSTRING::from(temp_path.as_os_str());
+        let dst = HSTRING::from(path.as_os_str());
+        if unsafe { MoveFileExW(&src, &dst, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) }
+            .is_err()
+        {
+            let _ = fs::remove_file(&temp_path);
+            return Err(std::io::Error::last_os_error());
+        }
+        return Ok(());
+    }
+    #[cfg(not(windows))]
+    {
+        if let Err(e) = fs::rename(&temp_path, path) {
+            let _ = fs::remove_file(&temp_path);
+            return Err(e);
+        }
+        Ok(())
+    }
+}
+
 fn load_settings(path: &PathBuf) -> JevSettingsDisk {
     let Ok(raw) = fs::read_to_string(path) else {
         return JevSettingsDisk::default();
@@ -1289,11 +1463,8 @@ fn load_settings(path: &PathBuf) -> JevSettingsDisk {
 }
 
 fn save_settings(path: &PathBuf, settings: &JevSettingsDisk) {
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
     if let Ok(json) = serde_json::to_string_pretty(settings) {
-        let _ = fs::write(path, json);
+        let _ = write_file_atomic(path, json.as_bytes());
     }
 }
 
@@ -1309,7 +1480,7 @@ fn load_cache(path: &PathBuf) -> HashMap<String, CacheEntry> {
         .collect()
 }
 
-fn trim_and_save_cache(path: &PathBuf, cache: &mut HashMap<String, CacheEntry>) {
+fn trim_cache_in_memory(cache: &mut HashMap<String, CacheEntry>) {
     if cache.len() > MAX_CACHE_ENTRIES {
         let mut entries: Vec<(String, CacheEntry)> = cache.drain().collect();
         entries.sort_by(|a, b| b.1.t.cmp(&a.1.t));
@@ -1318,11 +1489,11 @@ fn trim_and_save_cache(path: &PathBuf, cache: &mut HashMap<String, CacheEntry>) 
             cache.insert(k, v);
         }
     }
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
+}
+
+fn save_cache_atomic(path: &PathBuf, cache: &HashMap<String, CacheEntry>) {
     if let Ok(json) = serde_json::to_string(cache) {
-        let _ = fs::write(path, json);
+        let _ = write_file_atomic(path, json.as_bytes());
     }
 }
 
@@ -1435,5 +1606,55 @@ mod tests {
             .unwrap();
         let img = image::load_from_memory(&decoded_bytes).unwrap();
         assert_eq!(img.dimensions(), (320, 320));
+    }
+
+    #[test]
+    fn resize_avatar_extreme_aspect_ratio_crops_before_resize_without_oom() {
+        let tall_png = make_solid_png(1, 4000);
+        let prepared =
+            resize_avatar_bytes_to_320_png(&tall_png).expect("1x4000 must crop then resize safely");
+        let decoded_bytes = base64::engine::general_purpose::STANDARD
+            .decode(&prepared.base64)
+            .unwrap();
+        let img = image::load_from_memory(&decoded_bytes).unwrap();
+        assert_eq!(img.dimensions(), (320, 320));
+
+        let wide_png = make_solid_png(4000, 2);
+        let prepared_wide =
+            resize_avatar_bytes_to_320_png(&wide_png).expect("4000x2 must crop then resize safely");
+        let decoded_wide = base64::engine::general_purpose::STANDARD
+            .decode(&prepared_wide.base64)
+            .unwrap();
+        let img_wide = image::load_from_memory(&decoded_wide).unwrap();
+        assert_eq!(img_wide.dimensions(), (320, 320));
+    }
+
+    #[test]
+    fn ssrf_avatar_url_validator_blocks_private_and_non_https_urls() {
+        assert!(is_safe_public_avatar_url(
+            "https://scontent.cdninstagram.com/v/t51.2885-19/avatar.jpg"
+        ));
+        assert!(is_safe_public_avatar_url("https://93.184.216.34/pic.png"));
+
+        for bad in [
+            "http://scontent.cdninstagram.com/avatar.jpg",
+            "https://localhost/avatar.jpg",
+            "https://127.0.0.1/avatar.jpg",
+            "https://169.254.169.254/latest/meta-data/",
+            "https://10.0.0.1/internal.png",
+            "https://192.168.1.50/router.png",
+            "https://172.16.0.1/lan.png",
+            "https://[::1]/loopback.png",
+            "https://[fe80::1]/linklocal.png",
+            "https://user:pass@cdn.example.com/a.jpg",
+            "https://printer.local/a.jpg",
+            "https://intranet/a.jpg",
+            "file:///etc/passwd",
+        ] {
+            assert!(
+                !is_safe_public_avatar_url(bad),
+                "expected SSRF guard to reject {bad}"
+            );
+        }
     }
 }

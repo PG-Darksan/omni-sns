@@ -882,37 +882,136 @@ class JevService extends ChangeNotifier {
     return out;
   }
 
+  static final HttpClient _sharedApiClient = HttpClient()
+    ..connectionTimeout = const Duration(seconds: 10)
+    ..idleTimeout = const Duration(seconds: 30);
+
+  static final HttpClient _sharedAvatarClient = HttpClient()
+    ..connectionTimeout = const Duration(seconds: 6)
+    ..idleTimeout = const Duration(seconds: 20);
+
+  static bool isValidApiKey(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty || trimmed.length > 512) return false;
+    for (var i = 0; i < trimmed.length; i++) {
+      final c = trimmed.codeUnitAt(i);
+      if (c <= 0x20 || c == 0x7F) return false;
+    }
+    return true;
+  }
+
+  static bool _isPublicIp(InternetAddress addr) {
+    if (addr.isLoopback || addr.isLinkLocal || addr.isMulticast) return false;
+    final raw = addr.rawAddress;
+    if (addr.type == InternetAddressType.IPv4 && raw.length == 4) {
+      final a = raw[0];
+      final b = raw[1];
+      final c = raw[2];
+      if (a == 0 || a == 10 || a == 127) return false;
+      if (a == 100 && (b >= 64 && b <= 127)) return false; // CGNAT 100.64.0.0/10
+      if (a == 169 && b == 254) return false; // Link-local / cloud metadata
+      if (a == 172 && (b >= 16 && b <= 31)) return false;
+      if (a == 192 && b == 168) return false;
+      if (a == 192 && b == 0 && (c == 0 || c == 2)) return false;
+      if (a == 198 && (b == 18 || b == 19)) return false;
+      if (a >= 224) return false;
+      return true;
+    }
+    if (addr.type == InternetAddressType.IPv6 && raw.length == 16) {
+      // Unspecified ::
+      if (raw.every((x) => x == 0)) return false;
+      // IPv4-mapped ::ffff:a.b.c.d
+      final isV4Mapped = raw.sublist(0, 10).every((x) => x == 0) &&
+          raw[10] == 0xff &&
+          raw[11] == 0xff;
+      if (isV4Mapped) {
+        final v4 = InternetAddress.fromRawAddress(
+          Uint8List.fromList(raw.sublist(12, 16)),
+          type: InternetAddressType.IPv4,
+        );
+        return _isPublicIp(v4);
+      }
+      // Unique local fc00::/7
+      if ((raw[0] & 0xfe) == 0xfc) return false;
+      // Link-local fe80::/10
+      if (raw[0] == 0xfe && (raw[1] & 0xc0) == 0x80) return false;
+      // Multicast ff00::/8
+      if (raw[0] == 0xff) return false;
+      return true;
+    }
+    return false;
+  }
+
+  /// SSRF 対策: 公開 HTTP(S) アバター URL のみを許可する。
+  static bool isSafePublicAvatarUrl(String rawUrl) {
+    final trimmed = rawUrl.trim();
+    if (trimmed.isEmpty || trimmed.length > 2048) return false;
+    final uri = Uri.tryParse(trimmed);
+    if (uri == null) return false;
+    final scheme = uri.scheme.toLowerCase();
+    if (scheme != 'https' && scheme != 'http') return false;
+    if (uri.userInfo.isNotEmpty) return false;
+    final host = uri.host.toLowerCase().replaceFirst(RegExp(r'\.+$'), '');
+    if (host.isEmpty) return false;
+    if (host == 'localhost' ||
+        host.endsWith('.localhost') ||
+        host.endsWith('.local') ||
+        host.endsWith('.internal') ||
+        host.endsWith('.lan') ||
+        host.endsWith('.home')) {
+      return false;
+    }
+    final literal = InternetAddress.tryParse(host);
+    if (literal != null) {
+      return _isPublicIp(literal);
+    }
+    if (!host.contains('.')) return false;
+    return true;
+  }
+
   static Future<({int statusCode, String body})> _defaultPostSystemOne({
     required String apiKey,
     required Map<String, dynamic> body,
     required bool includeImageHeader,
   }) async {
-    final client = HttpClient()..connectionTimeout = const Duration(seconds: 10);
-    try {
-      final req = await client
-          .postUrl(Uri.parse(endpoint))
-          .timeout(const Duration(seconds: 20));
-      req.headers.set('Content-Type', 'application/json');
-      req.headers.set('Authorization', 'Bearer ${apiKey.trim()}');
-      if (includeImageHeader) {
-        req.headers.set('TypeSafe-Danger-Zone-Images', 'true');
-      }
-      final payloadBytes = utf8.encode(jsonEncode(body));
-      req.contentLength = payloadBytes.length;
-      req.add(payloadBytes);
-      final resp = await req.close().timeout(const Duration(seconds: 20));
-      final respBody = await resp.transform(utf8.decoder).join();
-      return (statusCode: resp.statusCode, body: respBody);
-    } finally {
-      client.close(force: true);
+    final trimmedKey = apiKey.trim();
+    if (!isValidApiKey(trimmedKey)) {
+      throw const FormatException('Invalid TypeSafe API key format');
     }
+    final req = await _sharedApiClient
+        .postUrl(Uri.parse(endpoint))
+        .timeout(const Duration(seconds: 20));
+    req.followRedirects = false;
+    req.headers.set('Content-Type', 'application/json');
+    req.headers.set('Authorization', 'Bearer $trimmedKey');
+    if (includeImageHeader) {
+      req.headers.set('TypeSafe-Danger-Zone-Images', 'true');
+    }
+    final payloadBytes = utf8.encode(jsonEncode(body));
+    req.contentLength = payloadBytes.length;
+    req.add(payloadBytes);
+    final resp = await req.close().timeout(const Duration(seconds: 20));
+    final respBody = await resp
+        .transform(utf8.decoder)
+        .join()
+        .timeout(const Duration(seconds: 20));
+    return (statusCode: resp.statusCode, body: respBody);
   }
 
   static Future<PreparedAvatar?> defaultPrepareAvatar(String url) async {
-    final uri = Uri.tryParse(url.trim());
-    if (uri == null || (uri.scheme != 'https' && uri.scheme != 'http')) {
+    final trimmed = url.trim();
+    if (!isSafePublicAvatarUrl(trimmed)) return null;
+    final uri = Uri.parse(trimmed);
+    try {
+      final resolved = await InternetAddress.lookup(uri.host)
+          .timeout(const Duration(seconds: 4));
+      if (resolved.isEmpty || resolved.any((ip) => !_isPublicIp(ip))) {
+        return null;
+      }
+    } catch (_) {
       return null;
     }
+
     final hostLower = uri.host.toLowerCase();
     final referer = (hostLower.contains('tiktok') ||
             hostLower.contains('musical.ly') ||
@@ -932,29 +1031,38 @@ class JevService extends ChangeNotifier {
                         ? 'https://x.com/'
                         : null))));
 
-    final client = HttpClient()..connectionTimeout = const Duration(seconds: 6);
     Uint8List bodyBytes;
-    try {
-      final req = await client.getUrl(uri).timeout(const Duration(seconds: 6));
-      req.headers.set('Accept', 'image/jpeg,image/png,image/webp,image/*,*/*;q=0.8');
-      req.headers.set(
-        'User-Agent',
-        'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/136.0 Mobile Safari/537.36',
-      );
-      if (referer != null) {
-        req.headers.set('Referer', referer);
-      }
-      final resp = await req.close().timeout(const Duration(seconds: 6));
-      if (resp.statusCode != 200) return null;
-      final builder = BytesBuilder(copy: false);
-      await for (final chunk in resp) {
-        builder.add(chunk);
-        if (builder.length > 4 * 1024 * 1024) break;
-      }
-      bodyBytes = builder.toBytes();
-    } finally {
-      client.close(force: true);
+    final req = await _sharedAvatarClient
+        .getUrl(uri)
+        .timeout(const Duration(seconds: 6));
+    req.followRedirects = false;
+    req.headers.set('Accept', 'image/jpeg,image/png,image/webp,image/*,*/*;q=0.8');
+    req.headers.set(
+      'User-Agent',
+      'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/136.0 Mobile Safari/537.36',
+    );
+    if (referer != null) {
+      req.headers.set('Referer', referer);
     }
+    final resp = await req.close().timeout(const Duration(seconds: 6));
+    if (resp.statusCode != 200) {
+      await resp.drain<void>().timeout(
+            const Duration(seconds: 2),
+            onTimeout: () {},
+          );
+      return null;
+    }
+    final builder = BytesBuilder(copy: false);
+    var overflow = false;
+    await for (final chunk in resp.timeout(const Duration(seconds: 6))) {
+      builder.add(chunk);
+      if (builder.length > 4 * 1024 * 1024) {
+        overflow = true;
+        break;
+      }
+    }
+    if (overflow) return null;
+    bodyBytes = builder.toBytes();
     if (bodyBytes.isEmpty) return null;
 
     ui.Codec? codec;

@@ -67,6 +67,11 @@ typedef OmniWebViewAccountFilterStateCallback = void Function(
   int pending,
   bool autoFetching,
 );
+typedef OmniWebViewFollowHistoryGetCallback = void Function(String url);
+typedef OmniWebViewFollowHistoryRecordCallback = void Function(
+  String url,
+  String payloadJson,
+);
 
 /// Android ネイティブ WebView マルチプロファイル管理ブリッジ
 class OmniWebViewManager {
@@ -188,6 +193,8 @@ class OmniWebViewController {
     this.onJevState,
     this.onAccountFilterGetConfig,
     this.onAccountFilterState,
+    this.onFollowHistoryGet,
+    this.onFollowHistoryRecord,
   })  : _pendingUrl = initialUrl,
         _isActive = initiallyActive;
 
@@ -213,6 +220,8 @@ class OmniWebViewController {
   final OmniWebViewJevStateCallback? onJevState;
   final OmniWebViewAccountFilterGetConfigCallback? onAccountFilterGetConfig;
   final OmniWebViewAccountFilterStateCallback? onAccountFilterState;
+  final OmniWebViewFollowHistoryGetCallback? onFollowHistoryGet;
+  final OmniWebViewFollowHistoryRecordCallback? onFollowHistoryRecord;
 
   MethodChannel? _channel;
   String? _pendingUrl;
@@ -432,6 +441,15 @@ class OmniWebViewController {
           pending,
           autoFetching,
         );
+      case 'onFollowHistoryGet':
+        final url = map['url'] as String? ?? _lastKnownUrl ?? initialUrl;
+        onFollowHistoryGet?.call(url);
+      case 'onFollowHistoryRecord':
+        final url = map['url'] as String? ?? _lastKnownUrl ?? initialUrl;
+        final payload = map['payload'] as String? ?? '';
+        if (payload.isNotEmpty) {
+          onFollowHistoryRecord?.call(url, payload);
+        }
     }
     return null;
   }

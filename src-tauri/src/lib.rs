@@ -1,4 +1,5 @@
 mod catalog;
+mod follow_history;
 mod follow_sync;
 mod gesture;
 #[cfg(windows)]
@@ -69,9 +70,11 @@ async fn app_get_bootstrap(
 
     let (config, runtime_states, closed_tabs_count, gmail_open, gmail_runtime, account_filter_live) = {
         let guard = shared.inner.lock().unwrap();
+        let cfg = guard.store.get_config_for_ipc();
+        let rt = SharedState::build_all_runtime_states_with_instances(&guard, &cfg.instances);
         (
-            guard.store.get_config(),
-            SharedState::build_all_runtime_states(&guard),
+            cfg,
+            rt,
             guard.closed_tabs.len(),
             guard.gmail_open,
             guard.gmail_tab.as_ref().map(|t| t.to_info()),
@@ -504,6 +507,36 @@ async fn follow_sync_now(
 }
 
 #[tauri::command]
+async fn follow_history_get_summary(
+    webview: tauri::Webview,
+    shared: State<'_, SharedState>,
+    instance_id: Option<String>,
+) -> Result<follow_history::FollowHistorySummary, String> {
+    ensure_shell_webview(&webview)?;
+    Ok(view_manager::get_follow_history_summary(
+        &shared,
+        instance_id.as_deref(),
+    ))
+}
+
+#[tauri::command]
+async fn follow_history_clear(
+    webview: tauri::Webview,
+    app: AppHandle,
+    shared: State<'_, SharedState>,
+    scope: String,
+    instance_id: Option<String>,
+) -> Result<follow_history::FollowHistorySummary, String> {
+    ensure_shell_webview(&webview)?;
+    Ok(view_manager::clear_follow_history(
+        &app,
+        &shared,
+        &scope,
+        instance_id.as_deref(),
+    ))
+}
+
+#[tauri::command]
 async fn settings_update(
     webview: tauri::Webview,
     app: AppHandle,
@@ -513,6 +546,7 @@ async fn settings_update(
     ensure_shell_webview(&webview)?;
     let explicit_active_change = patch.active_instance_id.is_some();
     let account_filter_changed = patch.account_filter.is_some();
+    let follow_history_share_changed = patch.share_follow_history_across_accounts.is_some();
     let (prev_active, updated) = {
         let mut guard = shared.inner.lock().unwrap();
         let prev = guard.active_instance_id.clone();
@@ -522,6 +556,9 @@ async fn settings_update(
 
     if account_filter_changed {
         view_manager::sync_account_filter_to_all_tabs(&app, &shared);
+    }
+    if follow_history_share_changed {
+        view_manager::sync_follow_history_to_all_tabs(&app, &shared, false);
     }
 
     if let Some(win) = app.get_window("main") {
@@ -859,6 +896,9 @@ fn setup_tray(app: &AppHandle, shared: SharedState) -> tauri::Result<()> {
                 }
             }
             "quit" => {
+                if let Some(win) = app.get_window("main") {
+                    save_window_bounds(&win, &shared, true);
+                }
                 {
                     let mut guard = shared.inner.lock().unwrap();
                     guard.is_quitting = true;
@@ -1228,10 +1268,21 @@ pub fn run() {
                                 break;
                             }
                             if has_token {
-                                let _ = view_manager::sync_cloud_gist_once_blocking(
+                                let sync_ok = view_manager::sync_cloud_gist_once_blocking_ex(
                                     &app_cloud,
                                     &shared_cloud,
-                                );
+                                    true,
+                                )
+                                .is_ok();
+                                if !sync_ok {
+                                    let changed = {
+                                        let mut g = shared_cloud.inner.lock().unwrap();
+                                        g.store.refresh_follow_window_counts()
+                                    };
+                                    if changed {
+                                        view_manager::emit_state_updated(&app_cloud, &shared_cloud);
+                                    }
+                                }
                             } else {
                                 let changed = {
                                     let mut g = shared_cloud.inner.lock().unwrap();
@@ -1321,6 +1372,8 @@ pub fn run() {
             follow_set_handle,
             follow_sync_update_settings,
             follow_sync_now,
+            follow_history_get_summary,
+            follow_history_clear,
             settings_update,
             ui_set_overlay,
             ui_copy_text,

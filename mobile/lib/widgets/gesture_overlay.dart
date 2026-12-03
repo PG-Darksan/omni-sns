@@ -963,5 +963,12 @@ class _GestureTrailPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(covariant _GestureTrailPainter oldDelegate) => true;
+  bool shouldRepaint(covariant _GestureTrailPainter oldDelegate) {
+    if (oldDelegate.isLiveScroll != isLiveScroll) return true;
+    if (oldDelegate.vertices.length != vertices.length) return true;
+    for (var i = 0; i < vertices.length; i++) {
+      if (oldDelegate.vertices[i] != vertices[i]) return true;
+    }
+    return false;
+  }
 }
