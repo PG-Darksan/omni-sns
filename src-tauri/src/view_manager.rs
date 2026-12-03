@@ -868,11 +868,21 @@ fn schedule_follow_history_flush(shared: &SharedState) {
     }
 }
 
+fn resolve_follow_history_actor_id(
+    guard: &AppStateInner,
+    source_instance_id: &str,
+    page_url: &str,
+) -> String {
+    resolve_counter_target_instance_id(guard, source_instance_id, Some(page_url), None, None)
+        .unwrap_or_else(|| source_instance_id.to_string())
+}
+
 fn push_follow_history_to_webview(
     app: &AppHandle,
     shared: &SharedState,
     instance_id: &str,
     label: &str,
+    verified_source_url: &str,
     platform_key: &str,
     cleared: bool,
 ) {
@@ -883,9 +893,11 @@ fn push_follow_history_to_webview(
             .get_settings()
             .share_follow_history_across_accounts;
         let actor_labels = build_follow_history_actor_labels(&guard);
+        let viewer_actor_id =
+            resolve_follow_history_actor_id(&guard, instance_id, verified_source_url);
         guard.follow_history.build_js_snapshot(
             platform_key,
-            instance_id,
+            &viewer_actor_id,
             share,
             &actor_labels,
             cleared,
@@ -918,9 +930,11 @@ pub fn sync_follow_history_to_all_tabs(app: &AppHandle, shared: &SharedState, cl
                 if pkey.is_empty() && !cleared {
                     continue;
                 }
+                let viewer_actor_id =
+                    resolve_follow_history_actor_id(&guard, inst_id, &tab.current_url);
                 let payload = guard.follow_history.build_js_snapshot(
                     &pkey,
-                    inst_id,
+                    &viewer_actor_id,
                     share,
                     &actor_labels,
                     cleared,
@@ -991,7 +1005,15 @@ fn handle_follow_history_message_from_tab(
     let msg_type = v.get("type").and_then(|x| x.as_str()).unwrap_or("");
     match msg_type {
         "omnisns:follow-history-get" => {
-            push_follow_history_to_webview(app, shared, instance_id, wv_label, &platform_key, false);
+            push_follow_history_to_webview(
+                app,
+                shared,
+                instance_id,
+                wv_label,
+                verified_source_url,
+                &platform_key,
+                false,
+            );
         }
         "omnisns:follow-history-record" => {
             let targets: Vec<crate::follow_history::FollowHistoryTargetInput> = v
@@ -1005,9 +1027,11 @@ fn handle_follow_history_message_from_tab(
             let now_secs = crate::follow_history::now_unix_secs();
             let (deltas, needs_flush): (Vec<(String, serde_json::Value)>, bool) = {
                 let mut guard = shared.inner.lock().unwrap();
+                let source_actor_id =
+                    resolve_follow_history_actor_id(&guard, instance_id, verified_source_url);
                 let changed = guard.follow_history.record_targets(
                     &platform_key,
-                    instance_id,
+                    &source_actor_id,
                     &targets,
                     now_secs,
                 );
@@ -1034,10 +1058,15 @@ fn handle_follow_history_message_from_tab(
                             if tab_pkey.as_deref() != Some(platform_key.as_str()) {
                                 continue;
                             }
+                            let viewer_actor_id = resolve_follow_history_actor_id(
+                                &guard,
+                                other_inst_id,
+                                &tab.current_url,
+                            );
                             if let Some(delta) = guard.follow_history.build_js_delta_for_viewer(
                                 &platform_key,
-                                instance_id,
-                                other_inst_id,
+                                &source_actor_id,
+                                &viewer_actor_id,
                                 share,
                                 &changed,
                                 &actor_labels,
@@ -5451,5 +5480,51 @@ mod tests {
         ));
         assert_eq!(svc.effective_unread_count(), 0);
         assert_eq!(svc.tabs[1].unread_count, 0);
+    }
+
+    #[test]
+    fn resolve_follow_history_actor_id_maps_cross_site_navigation_to_target_service() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "omnisns-vm-fh-actor-{}",
+            crate::follow_sync::now_unix_secs()
+        ));
+        let _ = fs::create_dir_all(&tmp_dir);
+        let store = ConfigStore::new(tmp_dir.join("config.json"));
+        let shared = SharedState::new(
+            store,
+            tmp_dir.join("profiles"),
+            tmp_dir.clone(),
+            "136.0.0.0".to_string(),
+        );
+        let guard = shared.inner.lock().unwrap();
+
+        let ig_id = guard
+            .store
+            .get_instances()
+            .into_iter()
+            .find(|i| i.service_id == "instagram")
+            .map(|i| i.instance_id)
+            .unwrap();
+        let th_id = guard
+            .store
+            .get_instances()
+            .into_iter()
+            .find(|i| i.service_id == "threads")
+            .map(|i| i.instance_id)
+            .unwrap();
+
+        // Threads タブ内で Instagram ページを開いている場合、アクターIDは Instagram 側へ解決される
+        assert_eq!(
+            resolve_follow_history_actor_id(&guard, &th_id, "https://www.instagram.com/alice/"),
+            ig_id
+        );
+        // Threads 自身を表示している場合はそのまま Threads のインスタンスIDを返す
+        assert_eq!(
+            resolve_follow_history_actor_id(&guard, &th_id, "https://www.threads.com/@alice"),
+            th_id
+        );
+
+        drop(guard);
+        let _ = fs::remove_dir_all(&tmp_dir);
     }
 }

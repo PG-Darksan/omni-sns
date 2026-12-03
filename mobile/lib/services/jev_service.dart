@@ -693,9 +693,10 @@ class JevService extends ChangeNotifier {
     var inputTokens = 0;
     double? explicitUsd;
     if (usage is Map) {
-      inputTokens =
-          ((usage['input_tokens'] ?? usage['prompt_tokens'] ?? 0) as num)
-              .toInt();
+      final rawTokens = usage['input_tokens'] ?? usage['prompt_tokens'];
+      if (rawTokens is num && rawTokens.isFinite && rawTokens >= 0) {
+        inputTokens = rawTokens.toInt();
+      }
       final rawCost =
           usage['cost_usd'] ?? usage['total_cost'] ?? usage['cost'];
       if (rawCost is num && rawCost.isFinite && rawCost >= 0) {

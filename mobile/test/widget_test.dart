@@ -2971,4 +2971,244 @@ void main() {
     expect(popped, isNotNull);
     expect(popped!.shareFollowHistoryAcrossAccounts, isFalse);
   });
+
+  test('Ledger-backed restart preserves accurate reset times, heals poisoned followEvents, and handles exact expiry & deduction ordering', () {
+    const now = 1795400000;
+    const windowHours = 24;
+    const windowSecs = windowHours * 3600;
+    final today = formatLocalYmd(DateTime.now());
+    final tOld = now - 5 * 3600;
+    final tNew = now - 1800;
+
+    final ledger = FollowSyncLedger(
+      accounts: {
+        'instagram:alice': AccountFollowLedger(
+          date: today,
+          devices: {
+            'and-1': DeviceFollowEntry(
+              today: 2,
+              total: 2,
+              followEvents: [tOld, tNew],
+              updatedAt: tNew,
+            ),
+          },
+        ),
+      },
+    );
+
+    // 1. v1.8.11 形式（空の followEvents キー省略）からの再起動でも起動時刻イベントを偽造しない
+    final fromOmittedKey = ServiceInstance.fromJson(
+      {
+        'instanceId': 'ig-alice',
+        'serviceId': 'instagram',
+        'name': 'Instagram',
+        'accountLabel': '@alice',
+        'profileName': 'omnisns_ig-alice',
+        'category': 'major-sns',
+        'url': 'https://www.instagram.com/direct/inbox/',
+        'colorHex': '#E1306C',
+        'badge': 'IG',
+        'notificationsEnabled': true,
+        'order': 0,
+        'followCountToday': 2,
+        'followCountTotal': 2,
+        'followCountDate': today,
+        'detectedHandle': 'alice',
+      },
+      0,
+    );
+    expect(fromOmittedKey.followEvents, isEmpty);
+
+    // 2. すでに起動時刻の偽イベントで汚染されていたインスタンスも projectLedgerToInstances で自動修復される
+    final poisoned = fromOmittedKey.copyWith(followEvents: [now, now]);
+    final (healedList, healedChanged) = projectLedgerToInstances(
+      [poisoned],
+      ledger,
+      today,
+      windowHours: windowHours,
+      nowSecs: now,
+    );
+    expect(healedChanged, isTrue);
+    final healed = healedList.first;
+    expect(healed.followEvents, isEmpty);
+    expect(healed.effectiveFollowCountInWindow(windowHours), 2);
+    expect(
+      healed.effectiveFollowResetTimes(windowHours),
+      (tOld + windowSecs, tNew + windowSecs),
+    );
+
+    // 3. toJson() は空の followEvents / unfollowEvents キーも常に保持し、再読み込み後も一致する
+    final serialized = healed.toJson();
+    expect(serialized.containsKey('followEvents'), isTrue);
+    expect(serialized.containsKey('unfollowEvents'), isTrue);
+    final reloaded = ServiceInstance.fromJson(serialized, 0);
+    final (reprojected, _) = projectLedgerToInstances(
+      [reloaded],
+      ledger,
+      today,
+      windowHours: windowHours,
+      nowSecs: now,
+    );
+    expect(
+      reprojected.first.effectiveFollowResetTimes(windowHours),
+      (tOld + windowSecs, tNew + windowSecs),
+    );
+
+    // 4. ちょうど t + windowSecs 到達時（cutoff == t）で即座に期限切れになる
+    final boundaryAcc = AccountFollowLedger(
+      date: today,
+      devices: {
+        'and-1': DeviceFollowEntry(
+          followEvents: [now - 3600, now - 600],
+          updatedAt: now - 600,
+        ),
+      },
+    );
+    expect(boundaryAcc.effectiveWindowFollowCount(now - 1, 1), 2);
+    expect(
+      boundaryAcc.effectiveWindowFollowResetTimes(now - 1, 1),
+      (now, (now - 600) + 3600),
+    );
+    expect(boundaryAcc.effectiveWindowFollowCount(now, 1), 1);
+    expect(
+      boundaryAcc.effectiveWindowFollowResetTimes(now, 1),
+      ((now - 600) + 3600, (now - 600) + 3600),
+    );
+
+    // 5. 他端末の減算が新規フォローより前・同一秒に存在する場合でも正確なリセット予定を算出する
+    final dedBeforeNewer = AccountFollowLedger(
+      date: today,
+      devices: {
+        'win-1': DeviceFollowEntry(
+          followEvents: [now - 1800, now - 600, now - 120],
+          updatedAt: now - 120,
+        ),
+        'and-1': DeviceFollowEntry(
+          followDeductions: [now - 500],
+          updatedAt: now - 500,
+        ),
+      },
+    );
+    expect(dedBeforeNewer.effectiveWindowFollowCount(now, 1), 2);
+    expect(
+      dedBeforeNewer.effectiveWindowFollowResetTimes(now, 1),
+      ((now - 1800) + 3600, (now - 120) + 3600),
+    );
+
+    final dedSameSecond = AccountFollowLedger(
+      date: today,
+      devices: {
+        'win-1': DeviceFollowEntry(
+          followEvents: [now - 600, now - 200],
+          updatedAt: now - 200,
+        ),
+        'and-1': DeviceFollowEntry(
+          followDeductions: [now - 600],
+          updatedAt: now - 600,
+        ),
+      },
+    );
+    expect(dedSameSecond.effectiveWindowFollowCount(now, 1), 1);
+    expect(
+      dedSameSecond.effectiveWindowFollowResetTimes(now, 1),
+      ((now - 200) + 3600, (now - 200) + 3600),
+    );
+  });
+
+  testWidgets('Follow counter sheet heals poisoned ledger-backed instance on cold start and displays real ledger countdown', (tester) async {
+    final nowDt = DateTime.now();
+    final today = formatLocalYmd(nowDt);
+    final nowSecs = nowDt.millisecondsSinceEpoch ~/ 1000;
+    final tOld = nowSecs - 6 * 3600;
+    final tNew = nowSecs - 2 * 3600;
+
+    SharedPreferences.setMockInitialValues({
+      'omnisns_instances_v1': jsonEncode([
+        {
+          'instanceId': 'ig-alice',
+          'serviceId': 'instagram',
+          'name': 'Instagram',
+          'accountLabel': '@alice',
+          'profileName': 'omnisns_ig-alice',
+          'category': 'major-sns',
+          'url': 'https://www.instagram.com/direct/inbox/',
+          'colorHex': '#E1306C',
+          'badge': 'IG',
+          'notificationsEnabled': true,
+          'order': 0,
+          'followCountToday': 2,
+          'followCountTotal': 2,
+          'followCountDate': today,
+          // v1.8.11 以前で起動時刻に汚染された配列が残っていても修復されることを検証
+          'followEvents': [nowSecs, nowSecs],
+          'detectedHandle': 'alice',
+        },
+      ]),
+      'omnisns_follow_sync_ledger_v1': jsonEncode({
+        'version': 1,
+        'accounts': {
+          'instagram:alice': {
+            'date': today,
+            'devices': {
+              'and-1': {
+                'today': 2,
+                'total': 2,
+                'followEvents': [tOld, tNew],
+                'updatedAt': tNew,
+              },
+            },
+          },
+        },
+      }),
+      'omnisns_settings_v1': jsonEncode({
+        'isDarkMode': true,
+        'activeInstanceId': 'ig-alice',
+        'followWindowHours': 24,
+      }),
+    });
+    const mgrChannel = MethodChannel('com.pgdarksan.omnisns/webview_manager');
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(mgrChannel, (call) async => true);
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(SystemChannels.platform_views, (call) async => null);
+    addTearDown(() {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(mgrChannel, null);
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(SystemChannels.platform_views, null);
+    });
+
+    tester.view.physicalSize = const Size(400, 820);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final store = AppStore();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: HomeScreen(store: store, onThemeChanged: (_) {}),
+      ),
+    );
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 100)));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+
+    await tester.tap(find.byKey(const ValueKey('follow-counter-chip')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+
+    final followCountdown = find.byKey(const ValueKey('follow-sheet-reset-countdown'));
+    expect(followCountdown, findsOneWidget);
+    // 汚染が修復され、6時間前と2時間前の実イベントに基づく「1件減少まで（約18時間）」「全リセット（約22時間）」が表示される
+    expect(
+      find.descendant(of: followCountdown, matching: find.textContaining('1件減少まで 1')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: followCountdown, matching: find.textContaining('全リセット 2')),
+      findsOneWidget,
+    );
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
+  });
 }
