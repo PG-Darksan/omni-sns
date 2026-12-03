@@ -32,7 +32,7 @@ int countEventsInWindow(
 ) {
   var c = 0;
   for (final t in events) {
-    if (t > minExclusive && t >= cutoff) c++;
+    if (t > minExclusive && t > cutoff) c++;
   }
   return c;
 }
@@ -47,7 +47,7 @@ int countEventsInWindow(
   int? oldest;
   int? newest;
   for (final t in events) {
-    if (t > minExclusive && t >= cutoff) {
+    if (t > minExclusive && t > cutoff) {
       if (oldest == null || t < oldest) oldest = t;
       if (newest == null || t > newest) newest = t;
     }
@@ -56,6 +56,67 @@ int countEventsInWindow(
     oldest != null ? oldest + windowSecs : null,
     newest != null ? newest + windowSecs : null,
   );
+}
+
+/// 加算イベントと他端末減算イベントの期限切れ時刻を時系列に追跡し、
+/// 実効カウントが最初に減少する時刻と、以後 0 のままになる完全リセット時刻を厳密に算出する。
+(int?, int?) _computeWindowResetTimesWithDeductions(
+  List<int> events,
+  List<int> deductions,
+  int windowSecs,
+) {
+  final curNet = events.length - deductions.length;
+  if (curNet <= 0) return (null, null);
+  if (deductions.isEmpty) {
+    var oldest = events.first;
+    var newest = events.first;
+    for (var i = 1; i < events.length; i++) {
+      final t = events[i];
+      if (t < oldest) oldest = t;
+      if (t > newest) newest = t;
+    }
+    return (oldest + windowSecs, newest + windowSecs);
+  }
+
+  final transitions = <(int, int)>[];
+  for (final t in events) {
+    transitions.add((t + windowSecs, -1));
+  }
+  for (final t in deductions) {
+    transitions.add((t + windowSecs, 1));
+  }
+  transitions.sort((a, b) => a.$1.compareTo(b.$1));
+
+  final curEffective = curNet;
+  var net = curNet;
+  var prevEff = curEffective;
+  int? nextAt;
+  int? fullAt;
+
+  var i = 0;
+  while (i < transitions.length) {
+    final ts = transitions[i].$1;
+    var delta = 0;
+    while (i < transitions.length && transitions[i].$1 == ts) {
+      delta += transitions[i].$2;
+      i++;
+    }
+    net += delta;
+    final eff = net > 0 ? net : 0;
+    if (nextAt == null && eff < curEffective) {
+      nextAt = ts;
+    }
+    if (eff == 0) {
+      if (prevEff > 0) {
+        fullAt = ts;
+      }
+    } else {
+      fullAt = null;
+    }
+    prevEff = eff;
+  }
+
+  return (nextAt, fullAt);
 }
 
 /// カウンターリセットまでの残り秒数を分かりやすい日本語表記へフォーマットする。
@@ -124,7 +185,7 @@ void applyWindowDelta({
   if (delta > 0) {
     final steps = delta > 1000 ? 1000 : delta;
     for (var i = 0; i < steps; i++) {
-      final idx = deductions.lastIndexWhere((t) => t > resetAt && t >= cutoff);
+      final idx = deductions.lastIndexWhere((t) => t > resetAt && t > cutoff);
       if (idx >= 0) {
         deductions.removeAt(idx);
       } else {
@@ -137,7 +198,7 @@ void applyWindowDelta({
         ? (absDelta > 1000 ? 1000 : absDelta)
         : (curEffective > 1000 ? 1000 : curEffective);
     for (var i = 0; i < steps; i++) {
-      final idx = events.lastIndexWhere((t) => t > resetAt && t >= cutoff);
+      final idx = events.lastIndexWhere((t) => t > resetAt && t > cutoff);
       if (idx >= 0) {
         events.removeAt(idx);
       } else {
@@ -491,7 +552,7 @@ class ServiceInstance {
     } else if (delta < 0) {
       final steps = (-delta) > 1000 ? 1000 : -delta;
       for (var i = 0; i < steps; i++) {
-        final pos = nextEvents.lastIndexWhere((t) => t >= cutoff);
+        final pos = nextEvents.lastIndexWhere((t) => t > cutoff);
         if (pos >= 0) {
           nextEvents.removeAt(pos);
         } else {
@@ -575,7 +636,7 @@ class ServiceInstance {
     } else if (delta < 0) {
       final steps = (-delta) > 1000 ? 1000 : -delta;
       for (var i = 0; i < steps; i++) {
-        final pos = nextEvents.lastIndexWhere((t) => t >= cutoff);
+        final pos = nextEvents.lastIndexWhere((t) => t > cutoff);
         if (pos >= 0) {
           nextEvents.removeAt(pos);
         } else {
@@ -784,8 +845,8 @@ class ServiceInstance {
       'unfollowCountTotal': unfollowCountTotal,
       if (followCountDate != null && followCountDate!.isNotEmpty)
         'followCountDate': followCountDate,
-      if (followEvents.isNotEmpty) 'followEvents': followEvents,
-      if (unfollowEvents.isNotEmpty) 'unfollowEvents': unfollowEvents,
+      'followEvents': followEvents,
+      'unfollowEvents': unfollowEvents,
       if (detectedHandle != null && detectedHandle!.trim().isNotEmpty)
         'detectedHandle': detectedHandle!.trim(),
       if (snsFollowingCount != null) 'snsFollowingCount': snsFollowingCount,
@@ -816,8 +877,10 @@ class ServiceInstance {
         _clampNonNegInt(json['unfollowCountToday'], 999999) ?? 0;
     var parsedFollowEvents = _parseEventList(json['followEvents']);
     var parsedUnfollowEvents = _parseEventList(json['unfollowEvents']);
+    // レジャー同期対象アカウント（detectedHandle あり）は起動時刻でイベントを偽造しない
     if (parsedFollowEvents.isEmpty &&
         !json.containsKey('followEvents') &&
+        rawHandle == null &&
         validDate == today &&
         rawFollowToday > 0) {
       parsedFollowEvents = List<int>.filled(
@@ -827,6 +890,7 @@ class ServiceInstance {
     }
     if (parsedUnfollowEvents.isEmpty &&
         !json.containsKey('unfollowEvents') &&
+        rawHandle == null &&
         validDate == today &&
         rawUnfollowToday > 0) {
       parsedUnfollowEvents = List<int>.filled(
@@ -1757,7 +1821,7 @@ class AccountFollowLedger {
       } else if (entry.today > 0 &&
           entry.todayEpoch >= resetEpoch &&
           entry.updatedAt > followResetAt &&
-          entry.updatedAt >= cutoff) {
+          entry.updatedAt > cutoff) {
         sum += entry.today;
       }
     }
@@ -1780,7 +1844,7 @@ class AccountFollowLedger {
       } else if (entry.unfollowToday > 0 &&
           entry.unfollowTodayEpoch >= unfollowResetEpoch &&
           entry.updatedAt > unfollowResetAt &&
-          entry.updatedAt >= cutoff) {
+          entry.updatedAt > cutoff) {
         sum += entry.unfollowToday;
       }
     }
@@ -1794,32 +1858,32 @@ class AccountFollowLedger {
     final windowSecs = h * 3600;
     final cutoff = nowSecs > windowSecs ? nowSecs - windowSecs : 0;
     final active = <int>[];
-    var totalDeductions = 0;
+    final activeDeductions = <int>[];
     for (final entry in devices.values) {
       final hasEvents =
           entry.followEvents.isNotEmpty || entry.followDeductions.isNotEmpty;
       if (hasEvents) {
         for (final t in entry.followEvents) {
-          if (t > followResetAt && t >= cutoff) active.add(t);
+          if (t > followResetAt && t > cutoff) active.add(t);
         }
-        totalDeductions +=
-            countEventsInWindow(entry.followDeductions, followResetAt, cutoff);
+        for (final t in entry.followDeductions) {
+          if (t > followResetAt && t > cutoff) activeDeductions.add(t);
+        }
       } else if (entry.today > 0 &&
           entry.todayEpoch >= resetEpoch &&
           entry.updatedAt > followResetAt &&
-          entry.updatedAt >= cutoff) {
+          entry.updatedAt > cutoff) {
         final n = entry.today > 1000 ? 1000 : entry.today;
         for (var i = 0; i < n; i++) {
           active.add(entry.updatedAt);
         }
       }
     }
-    if (active.isEmpty || totalDeductions >= active.length) {
-      return (null, null);
-    }
-    active.sort();
-    final keep = active.length - totalDeductions;
-    return (active.first + windowSecs, active[keep - 1] + windowSecs);
+    return _computeWindowResetTimesWithDeductions(
+      active,
+      activeDeductions,
+      windowSecs,
+    );
   }
 
   /// 指定時間内（直近 `windowHours` 時間）のアンフォローカウントのリセット予定時刻
@@ -1829,35 +1893,32 @@ class AccountFollowLedger {
     final windowSecs = h * 3600;
     final cutoff = nowSecs > windowSecs ? nowSecs - windowSecs : 0;
     final active = <int>[];
-    var totalDeductions = 0;
+    final activeDeductions = <int>[];
     for (final entry in devices.values) {
       final hasEvents = entry.unfollowEvents.isNotEmpty ||
           entry.unfollowDeductions.isNotEmpty;
       if (hasEvents) {
         for (final t in entry.unfollowEvents) {
-          if (t > unfollowResetAt && t >= cutoff) active.add(t);
+          if (t > unfollowResetAt && t > cutoff) active.add(t);
         }
-        totalDeductions += countEventsInWindow(
-          entry.unfollowDeductions,
-          unfollowResetAt,
-          cutoff,
-        );
+        for (final t in entry.unfollowDeductions) {
+          if (t > unfollowResetAt && t > cutoff) activeDeductions.add(t);
+        }
       } else if (entry.unfollowToday > 0 &&
           entry.unfollowTodayEpoch >= unfollowResetEpoch &&
           entry.updatedAt > unfollowResetAt &&
-          entry.updatedAt >= cutoff) {
+          entry.updatedAt > cutoff) {
         final n = entry.unfollowToday > 1000 ? 1000 : entry.unfollowToday;
         for (var i = 0; i < n; i++) {
           active.add(entry.updatedAt);
         }
       }
     }
-    if (active.isEmpty || totalDeductions >= active.length) {
-      return (null, null);
-    }
-    active.sort();
-    final keep = active.length - totalDeductions;
-    return (active.first + windowSecs, active[keep - 1] + windowSecs);
+    return _computeWindowResetTimesWithDeductions(
+      active,
+      activeDeductions,
+      windowSecs,
+    );
   }
 
   int maxFollowEventTs() {
@@ -2317,7 +2378,9 @@ class FollowSyncSettings {
     final (uNext, uFull) = acc.effectiveWindowUnfollowResetTimes(now, h);
     final nextFlwng = acc.snsFollowing ?? inst.snsFollowingCount;
     final nextFlwrs = acc.snsFollowers ?? inst.snsFollowersCount;
-    if (inst.followCountToday != sumFollow ||
+    if (inst.followEvents.isNotEmpty ||
+        inst.unfollowEvents.isNotEmpty ||
+        inst.followCountToday != sumFollow ||
         inst.followCountTotal != sumFollow ||
         inst.unfollowCountToday != sumUnfollow ||
         inst.unfollowCountTotal != sumUnfollow ||
@@ -2335,6 +2398,8 @@ class FollowSyncSettings {
         unfollowCountToday: sumUnfollow,
         unfollowCountTotal: sumUnfollow,
         followCountDate: today,
+        followEvents: const [],
+        unfollowEvents: const [],
         followNextResetAt: fNext,
         followFullResetAt: fFull,
         clearFollowResetTimes: fFull == null,

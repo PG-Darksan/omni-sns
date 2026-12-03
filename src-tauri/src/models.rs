@@ -65,9 +65,9 @@ pub struct ServiceInstance {
     pub unfollow_count_total: u32,
     #[serde(default)]
     pub follow_count_date: String,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub follow_events: Vec<u64>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub unfollow_events: Vec<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub follow_next_reset_at: Option<u64>,

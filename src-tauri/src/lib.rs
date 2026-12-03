@@ -135,7 +135,7 @@ async fn tab_activate(
     view_manager::emit_state_updated(&app, &shared);
 
     let guard = shared.inner.lock().unwrap();
-    Ok(guard.store.get_config())
+    Ok(guard.store.get_config_for_ipc())
 }
 
 #[tauri::command]
@@ -149,7 +149,7 @@ async fn tab_add(
     let (created, config) = {
         let mut guard = shared.inner.lock().unwrap();
         let created = guard.store.add_instance(payload)?;
-        (created, guard.store.get_config())
+        (created, guard.store.get_config_for_ipc())
     };
 
     view_manager::sync_instances(&app, &shared);
@@ -184,7 +184,7 @@ async fn tab_remove(
     view_manager::emit_state_updated(&app, &shared);
 
     let guard = shared.inner.lock().unwrap();
-    Ok(guard.store.get_config())
+    Ok(guard.store.get_config_for_ipc())
 }
 
 #[tauri::command]
@@ -212,7 +212,7 @@ async fn tab_remove_many(
     view_manager::emit_state_updated(&app, &shared);
 
     let guard = shared.inner.lock().unwrap();
-    Ok(guard.store.get_config())
+    Ok(guard.store.get_config_for_ipc())
 }
 
 #[tauri::command]
@@ -248,7 +248,7 @@ async fn follow_refresh(
     let (changed, cfg) = {
         let mut guard = shared.inner.lock().unwrap();
         let changed = guard.store.refresh_follow_window_counts();
-        let cfg = guard.store.get_config();
+        let cfg = guard.store.get_config_for_ipc();
         (changed, cfg)
     };
     if changed {
@@ -315,7 +315,7 @@ async fn tab_reorder(
     view_manager::emit_state_updated(&app, &shared);
 
     let guard = shared.inner.lock().unwrap();
-    Ok(guard.store.get_config())
+    Ok(guard.store.get_config_for_ipc())
 }
 
 #[tauri::command]

@@ -143,7 +143,7 @@ fn apply_window_delta(
         for _ in 0..steps {
             if let Some(pos) = deductions
                 .iter()
-                .rposition(|&t| t > reset_at && t >= cutoff)
+                .rposition(|&t| t > reset_at && t > cutoff)
             {
                 deductions.remove(pos);
             } else {
@@ -153,7 +153,7 @@ fn apply_window_delta(
     } else if delta < 0 {
         let steps = delta.unsigned_abs().min(cur_effective).min(1000);
         for _ in 0..steps {
-            if let Some(pos) = events.iter().rposition(|&t| t > reset_at && t >= cutoff) {
+            if let Some(pos) = events.iter().rposition(|&t| t > reset_at && t > cutoff) {
                 events.remove(pos);
             } else {
                 deductions.push(event_ts);
@@ -267,6 +267,11 @@ fn project_ledger_to_instances_inner(
         let sum_unfollow = acc.effective_window_unfollow_count(now_secs, clamped_hours);
         let (f_next, f_full) = acc.effective_window_follow_reset_times(now_secs, clamped_hours);
         let (u_next, u_full) = acc.effective_window_unfollow_reset_times(now_secs, clamped_hours);
+        if !inst.follow_events.is_empty() || !inst.unfollow_events.is_empty() {
+            inst.follow_events.clear();
+            inst.unfollow_events.clear();
+            changed = true;
+        }
         if inst.follow_count_today != sum_follow
             || inst.follow_count_total != sum_follow
             || inst.unfollow_count_today != sum_unfollow
@@ -460,6 +465,7 @@ fn parse_raw_instance(
     idx: usize,
     item: RawInstance,
     today: &str,
+    follow_ledger: &FollowSyncLedger,
     migrated: &mut bool,
 ) -> Option<ServiceInstance> {
     let instance_id = item.instance_id?.trim().to_string();
@@ -520,27 +526,47 @@ fn parse_raw_instance(
         }
     }
 
+    let detected_handle = item
+        .detected_handle
+        .as_deref()
+        .and_then(normalize_account_handle);
+    let has_ledger_account = detected_handle
+        .as_deref()
+        .and_then(|h| make_account_sync_key(&service_id, h))
+        .is_some_and(|key| follow_ledger.accounts.contains_key(&key));
+
     let raw_follow_date = item
         .follow_count_date
         .map(|s| s.trim().to_string())
         .unwrap_or_default();
     let now_secs = now_unix_secs();
     let retention_cutoff = now_secs.saturating_sub(MAX_EVENT_RETENTION_SECS);
+    let follow_events_missing = item.follow_events.is_none();
+    let unfollow_events_missing = item.unfollow_events.is_none();
     let mut follow_events = item.follow_events.unwrap_or_default();
     let mut unfollow_events = item.unfollow_events.unwrap_or_default();
-    // 旧バージョン（タイムスタンプ配列導入前）からの初回移行時のみ当日分を引き継ぐ
-    if follow_events.is_empty() && raw_follow_date == today {
-        let legacy_f = item.follow_count_today.unwrap_or(0).min(1000) as usize;
-        if legacy_f > 0 {
-            follow_events.resize(legacy_f, now_secs);
+    if has_ledger_account {
+        // レジャー管理下のアカウントはローカル配列を空に保ち、起動時刻イベントの偽造・混入を防ぐ
+        if !follow_events.is_empty() || !unfollow_events.is_empty() {
+            follow_events.clear();
+            unfollow_events.clear();
             *migrated = true;
         }
-    }
-    if unfollow_events.is_empty() && raw_follow_date == today {
-        let legacy_u = item.unfollow_count_today.unwrap_or(0).min(1000) as usize;
-        if legacy_u > 0 {
-            unfollow_events.resize(legacy_u, now_secs);
-            *migrated = true;
+    } else if detected_handle.is_none() {
+        // 旧バージョン（タイムスタンプ配列導入前）からの初回移行時のみ当日分を引き継ぐ
+        if follow_events_missing && follow_events.is_empty() && raw_follow_date == today {
+            let legacy_f = item.follow_count_today.unwrap_or(0).min(1000) as usize;
+            if legacy_f > 0 {
+                follow_events.resize(legacy_f, now_secs);
+                *migrated = true;
+            }
+        }
+        if unfollow_events_missing && unfollow_events.is_empty() && raw_follow_date == today {
+            let legacy_u = item.unfollow_count_today.unwrap_or(0).min(1000) as usize;
+            if legacy_u > 0 {
+                unfollow_events.resize(legacy_u, now_secs);
+                *migrated = true;
+            }
         }
     }
     prune_event_timestamps(&mut follow_events, 0, retention_cutoff);
@@ -601,10 +627,7 @@ fn parse_raw_instance(
         follow_full_reset_at: None,
         unfollow_next_reset_at: None,
         unfollow_full_reset_at: None,
-        detected_handle: item
-            .detected_handle
-            .as_deref()
-            .and_then(normalize_account_handle),
+        detected_handle,
         sns_following_count: item.sns_following_count,
         sns_followers_count: item.sns_followers_count,
         saved_tabs,
@@ -762,6 +785,7 @@ impl ConfigStore {
         }
 
         let today = local_today_ymd();
+        let follow_ledger = raw.follow_ledger.unwrap_or_default();
         let mut seen_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
         let mut seen_profile_keys: std::collections::HashSet<String> =
             std::collections::HashSet::new();
@@ -773,7 +797,8 @@ impl ConfigStore {
                 .into_iter()
                 .enumerate()
                 .filter_map(|(idx, item)| {
-                    let mut inst = parse_raw_instance(idx, item, &today, &mut migrated)?;
+                    let mut inst =
+                        parse_raw_instance(idx, item, &today, &follow_ledger, &mut migrated)?;
                     // 重複IDや予約プロファイル名（gmail/shell等）によるセッション衝突を防止
                     let mut profile_key = Self::sanitize_profile_key(&inst.instance_id);
                     if seen_ids.contains(&inst.instance_id)
@@ -826,7 +851,13 @@ impl ConfigStore {
             .into_iter()
             .enumerate()
             .filter_map(|(idx, raw_arch)| {
-                let inst = parse_raw_instance(idx, raw_arch.instance?, &today, &mut migrated)?;
+                let inst = parse_raw_instance(
+                    idx,
+                    raw_arch.instance?,
+                    &today,
+                    &follow_ledger,
+                    &mut migrated,
+                )?;
                 let profile_key = Self::sanitize_profile_key(&inst.instance_id);
                 if seen_ids.contains(&inst.instance_id)
                     || seen_profile_keys.contains(&profile_key)
@@ -859,7 +890,7 @@ impl ConfigStore {
             instances,
             archived_instances,
             window_bounds: raw.window_bounds.or(defaults.window_bounds),
-            follow_ledger: raw.follow_ledger.unwrap_or_default(),
+            follow_ledger,
         };
         let now_secs = now_unix_secs();
         let window_hours = loaded.settings.follow_window_hours;
@@ -1189,7 +1220,7 @@ impl ConfigStore {
         }
     }
 
-    pub fn restore_instance(&mut self, mut instance: ServiceInstance) -> ServiceInstance {
+    pub fn restore_instance(&mut self, instance: ServiceInstance) -> ServiceInstance {
         self.config
             .archived_instances
             .retain(|a| a.instance.instance_id != instance.instance_id);
@@ -1205,14 +1236,25 @@ impl ConfigStore {
             return existing;
         }
         let insert_at = instance.order.min(self.config.instances.len());
-        self.config.instances.insert(insert_at, instance.clone());
+        let restored_id = instance.instance_id.clone();
+        self.config.instances.insert(insert_at, instance);
         for (idx, item) in self.config.instances.iter_mut().enumerate() {
             item.order = idx;
         }
-        instance.order = insert_at;
-        self.config.settings.active_instance_id = Some(instance.instance_id.clone());
+        self.config.settings.active_instance_id = Some(restored_id);
+        let today = local_today_ymd();
+        let now_secs = now_unix_secs();
+        let window_hours = self.config.settings.follow_window_hours;
+        project_ledger_to_instances_inner(
+            &mut self.config.instances,
+            &self.config.follow_ledger,
+            &today,
+            now_secs,
+            window_hours,
+        );
+        let restored = self.config.instances[insert_at].clone();
         self.persist();
-        instance
+        restored
     }
 
     pub fn restore_archived_instance(&mut self, instance_id: &str) -> Option<ServiceInstance> {
@@ -1222,7 +1264,7 @@ impl ConfigStore {
             .iter()
             .position(|a| a.instance.instance_id == instance_id)?;
         let archived = self.config.archived_instances.remove(pos);
-        let mut instance = archived.instance;
+        let instance = archived.instance;
 
         if let Some(existing) = self
             .config
@@ -1245,14 +1287,25 @@ impl ConfigStore {
             .map(|idx| idx + 1)
             .unwrap_or(self.config.instances.len());
 
-        self.config.instances.insert(insert_pos, instance.clone());
+        let restored_id = instance.instance_id.clone();
+        self.config.instances.insert(insert_pos, instance);
         for (idx, item) in self.config.instances.iter_mut().enumerate() {
             item.order = idx;
         }
-        instance.order = insert_pos;
-        self.config.settings.active_instance_id = Some(instance.instance_id.clone());
+        self.config.settings.active_instance_id = Some(restored_id);
+        let today = local_today_ymd();
+        let now_secs = now_unix_secs();
+        let window_hours = self.config.settings.follow_window_hours;
+        project_ledger_to_instances_inner(
+            &mut self.config.instances,
+            &self.config.follow_ledger,
+            &today,
+            now_secs,
+            window_hours,
+        );
+        let restored = self.config.instances[insert_pos].clone();
         self.persist();
-        Some(instance)
+        Some(restored)
     }
 
     pub fn purge_archived_instance(&mut self, instance_id: &str) -> Option<ServiceInstance> {
@@ -1620,7 +1673,7 @@ impl ConfigStore {
                 && entry.today > 0
                 && entry.today_epoch >= reset_epoch
                 && entry.updated_at > follow_reset_at
-                && entry.updated_at >= cutoff
+                && entry.updated_at > cutoff
             {
                 let seed_ts = entry.updated_at.max(follow_reset_at.saturating_add(1));
                 entry
@@ -1668,7 +1721,7 @@ impl ConfigStore {
         } else if delta < 0 {
             let sub = delta.unsigned_abs().min(1000);
             for _ in 0..sub {
-                if let Some(pos) = target.follow_events.iter().rposition(|&t| t >= cutoff) {
+                if let Some(pos) = target.follow_events.iter().rposition(|&t| t > cutoff) {
                     target.follow_events.remove(pos);
                 } else {
                     break;
@@ -1858,7 +1911,7 @@ impl ConfigStore {
                 && entry.unfollow_today > 0
                 && entry.unfollow_today_epoch >= reset_epoch
                 && entry.updated_at > unfollow_reset_at
-                && entry.updated_at >= cutoff
+                && entry.updated_at > cutoff
             {
                 let seed_ts = entry.updated_at.max(unfollow_reset_at.saturating_add(1));
                 entry
@@ -1907,7 +1960,7 @@ impl ConfigStore {
         } else if delta < 0 {
             let sub = delta.unsigned_abs().min(1000);
             for _ in 0..sub {
-                if let Some(pos) = target.unfollow_events.iter().rposition(|&t| t >= cutoff) {
+                if let Some(pos) = target.unfollow_events.iter().rposition(|&t| t > cutoff) {
                     target.unfollow_events.remove(pos);
                 } else {
                     break;
@@ -3285,6 +3338,123 @@ mod tests {
             false,
         );
         assert!(!changed2);
+
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn ledger_backed_restart_and_archive_restore_preserve_real_reset_times_without_fabricating_events()
+    {
+        let tmp_dir =
+            std::env::temp_dir().join(format!("omnisns-rust-reset-persist-{}", next_short_hex_id()));
+        fs::create_dir_all(&tmp_dir).unwrap();
+        let config_path = tmp_dir.join("config.json");
+
+        let today = local_today_ymd();
+        let now = now_unix_secs();
+        let t_old = now - 5 * 3600;
+        let t_new = now - 1800;
+        let window_secs = DEFAULT_FOLLOW_WINDOW_HOURS as u64 * 3600;
+
+        // 1. 旧バージョン(v1.8.11以前)で空配列が省略された、または起動時刻で汚染された設定ファイルを模擬
+        let poisoned_json = format!(
+            r##"{{
+                "version": 1,
+                "settings": {{
+                    "theme": "dark",
+                    "minimizeToTray": false,
+                    "sidebarWidth": 248,
+                    "activeInstanceId": "svc-instagram-default",
+                    "followWindowHours": 24
+                }},
+                "instances": [
+                    {{
+                        "instanceId": "svc-instagram-default",
+                        "serviceId": "instagram",
+                        "name": "Instagram",
+                        "accountLabel": "@alice",
+                        "category": "major-sns",
+                        "url": "https://www.instagram.com/direct/inbox/",
+                        "color": "#E1306C",
+                        "badge": "IG",
+                        "uaMode": "desktop",
+                        "muted": false,
+                        "zoomFactor": 1.0,
+                        "notificationsEnabled": true,
+                        "order": 0,
+                        "followCountToday": 2,
+                        "followCountTotal": 2,
+                        "followCountDate": "{today}",
+                        "followEvents": [{now}, {now}],
+                        "detectedHandle": "alice"
+                    }}
+                ],
+                "followLedger": {{
+                    "version": 1,
+                    "accounts": {{
+                        "instagram:alice": {{
+                            "date": "{today}",
+                            "devices": {{
+                                "win-dev1": {{
+                                    "today": 2,
+                                    "total": 2,
+                                    "followEvents": [{t_old}, {t_new}],
+                                    "updatedAt": {t_new}
+                                }}
+                            }}
+                        }}
+                    }}
+                }}
+            }}"##
+        );
+        fs::write(&config_path, poisoned_json).unwrap();
+
+        // 起動時に汚染イベントが自動浄化され、レジャーの実イベント時刻から正確なリセット予定が算出される
+        let mut store = ConfigStore::new(config_path.clone());
+        let ig = store.get_instance("svc-instagram-default").unwrap();
+        assert_eq!(ig.follow_count_today, 2);
+        assert!(ig.follow_events.is_empty());
+        assert_eq!(ig.follow_next_reset_at, Some(t_old + window_secs));
+        assert_eq!(ig.follow_full_reset_at, Some(t_new + window_secs));
+
+        // 再起動しても空配列が [] として保存され、起動時刻の偽イベントを生成しない
+        let reloaded = ConfigStore::new(config_path.clone());
+        let ig2 = reloaded.get_instance("svc-instagram-default").unwrap();
+        assert_eq!(ig2.follow_count_today, 2);
+        assert!(ig2.follow_events.is_empty());
+        assert_eq!(ig2.follow_next_reset_at, Some(t_old + window_secs));
+        assert_eq!(ig2.follow_full_reset_at, Some(t_new + window_secs));
+
+        // 2. アーカイブ後に他端末で新規フォローが同期されてから復元しても、最新カウントとリセット予定が投影される
+        assert!(store.remove_instance("svc-instagram-default"));
+        let t_remote = now - 120;
+        let mut remote = FollowSyncLedger::default();
+        let mut remote_acc = AccountFollowLedger {
+            date: today,
+            ..Default::default()
+        };
+        remote_acc.devices.insert(
+            "and-dev2".to_string(),
+            DeviceFollowEntry {
+                today: 1,
+                total: 1,
+                follow_events: vec![t_remote],
+                updated_at: t_remote,
+                ..Default::default()
+            },
+        );
+        remote
+            .accounts
+            .insert("instagram:alice".to_string(), remote_acc);
+        assert!(store.merge_follow_ledger(&remote));
+
+        let restored = store
+            .restore_archived_instance("svc-instagram-default")
+            .unwrap();
+        assert_eq!(restored.follow_count_today, 3);
+        assert!(restored.follow_events.is_empty());
+        assert_eq!(restored.follow_next_reset_at, Some(t_old + window_secs));
+        assert_eq!(restored.follow_full_reset_at, Some(t_remote + window_secs));
 
         let _ = fs::remove_dir_all(&tmp_dir);
     }

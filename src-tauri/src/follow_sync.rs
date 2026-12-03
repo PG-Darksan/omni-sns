@@ -26,7 +26,7 @@ pub fn prune_event_timestamps(events: &mut Vec<u64>, min_exclusive: u64, retenti
 pub fn count_events_in_window(events: &[u64], min_exclusive: u64, cutoff: u64) -> usize {
     events
         .iter()
-        .filter(|&&t| t > min_exclusive && t >= cutoff)
+        .filter(|&&t| t > min_exclusive && t > cutoff)
         .count()
 }
 
@@ -40,7 +40,7 @@ pub fn window_event_reset_bounds(
     let mut oldest: Option<u64> = None;
     let mut newest: Option<u64> = None;
     for &t in events {
-        if t > min_exclusive && t >= cutoff {
+        if t > min_exclusive && t > cutoff {
             oldest = Some(oldest.map_or(t, |cur| cur.min(t)));
             newest = Some(newest.map_or(t, |cur| cur.max(t)));
         }
@@ -49,6 +49,75 @@ pub fn window_event_reset_bounds(
         oldest.map(|t| t.saturating_add(window_secs)),
         newest.map(|t| t.saturating_add(window_secs)),
     )
+}
+
+/// 加算イベントと他端末減算イベントの期限切れ時刻を時系列に追跡し、
+/// 実効カウントが最初に減少する時刻と、以後 0 のままになる完全リセット時刻を厳密に算出する。
+fn compute_window_reset_times_with_deductions(
+    events: &[u64],
+    deductions: &[u64],
+    window_secs: u64,
+) -> (Option<u64>, Option<u64>) {
+    let cur_net: i64 = events.len() as i64 - deductions.len() as i64;
+    if cur_net <= 0 {
+        return (None, None);
+    }
+    if deductions.is_empty() {
+        let mut oldest = u64::MAX;
+        let mut newest = 0u64;
+        for &t in events {
+            if t < oldest {
+                oldest = t;
+            }
+            if t > newest {
+                newest = t;
+            }
+        }
+        return (
+            Some(oldest.saturating_add(window_secs)),
+            Some(newest.saturating_add(window_secs)),
+        );
+    }
+
+    let mut transitions: Vec<(u64, i64)> = Vec::with_capacity(events.len() + deductions.len());
+    for &t in events {
+        transitions.push((t.saturating_add(window_secs), -1));
+    }
+    for &t in deductions {
+        transitions.push((t.saturating_add(window_secs), 1));
+    }
+    transitions.sort_unstable_by_key(|&(ts, _)| ts);
+
+    let cur_effective = cur_net;
+    let mut net = cur_net;
+    let mut prev_eff = cur_effective;
+    let mut next_at: Option<u64> = None;
+    let mut full_at: Option<u64> = None;
+
+    let mut i = 0;
+    while i < transitions.len() {
+        let ts = transitions[i].0;
+        let mut delta: i64 = 0;
+        while i < transitions.len() && transitions[i].0 == ts {
+            delta += transitions[i].1;
+            i += 1;
+        }
+        net += delta;
+        let eff = net.max(0);
+        if next_at.is_none() && eff < cur_effective {
+            next_at = Some(ts);
+        }
+        if eff == 0 {
+            if prev_eff > 0 {
+                full_at = Some(ts);
+            }
+        } else {
+            full_at = None;
+        }
+        prev_eff = eff;
+    }
+
+    (next_at, full_at)
 }
 
 pub fn normalize_account_handle(raw: &str) -> Option<String> {
@@ -355,7 +424,7 @@ impl AccountFollowLedger {
             } else if entry.today > 0
                 && entry.today_epoch >= self.reset_epoch
                 && entry.updated_at > reset_at
-                && entry.updated_at >= cutoff
+                && entry.updated_at > cutoff
             {
                 // 旧バージョン端末（タイムスタンプ配列未対応）からの同期データを優雅に集計
                 sum += entry.today as i64;
@@ -379,7 +448,7 @@ impl AccountFollowLedger {
             } else if entry.unfollow_today > 0
                 && entry.unfollow_today_epoch >= self.unfollow_reset_epoch
                 && entry.updated_at > reset_at
-                && entry.updated_at >= cutoff
+                && entry.updated_at > cutoff
             {
                 sum += entry.unfollow_today as i64;
             }
@@ -398,40 +467,30 @@ impl AccountFollowLedger {
         let cutoff = now_secs.saturating_sub(window_secs);
         let reset_at = self.follow_reset_at;
         let mut active: Vec<u64> = Vec::new();
-        let mut total_deductions: usize = 0;
+        let mut active_deductions: Vec<u64> = Vec::new();
         for entry in self.devices.values() {
             let has_events = !entry.follow_events.is_empty() || !entry.follow_deductions.is_empty();
             if has_events {
                 for &t in &entry.follow_events {
-                    if t > reset_at && t >= cutoff {
+                    if t > reset_at && t > cutoff {
                         active.push(t);
                     }
                 }
-                total_deductions = total_deductions.saturating_add(count_events_in_window(
-                    &entry.follow_deductions,
-                    reset_at,
-                    cutoff,
-                ));
+                for &t in &entry.follow_deductions {
+                    if t > reset_at && t > cutoff {
+                        active_deductions.push(t);
+                    }
+                }
             } else if entry.today > 0
                 && entry.today_epoch >= self.reset_epoch
                 && entry.updated_at > reset_at
-                && entry.updated_at >= cutoff
+                && entry.updated_at > cutoff
             {
                 let n = (entry.today as usize).min(1000);
                 active.resize(active.len() + n, entry.updated_at);
             }
         }
-        if active.is_empty() || total_deductions >= active.len() {
-            return (None, None);
-        }
-        active.sort_unstable();
-        if total_deductions > 0 {
-            let keep = active.len() - total_deductions;
-            active.truncate(keep);
-        }
-        let next_at = active.first().map(|&t| t.saturating_add(window_secs));
-        let full_at = active.last().map(|&t| t.saturating_add(window_secs));
-        (next_at, full_at)
+        compute_window_reset_times_with_deductions(&active, &active_deductions, window_secs)
     }
 
     /// 指定時間内（直近 `window_hours` 時間）のアンフォローカウントについて、
@@ -445,41 +504,31 @@ impl AccountFollowLedger {
         let cutoff = now_secs.saturating_sub(window_secs);
         let reset_at = self.unfollow_reset_at;
         let mut active: Vec<u64> = Vec::new();
-        let mut total_deductions: usize = 0;
+        let mut active_deductions: Vec<u64> = Vec::new();
         for entry in self.devices.values() {
             let has_events =
                 !entry.unfollow_events.is_empty() || !entry.unfollow_deductions.is_empty();
             if has_events {
                 for &t in &entry.unfollow_events {
-                    if t > reset_at && t >= cutoff {
+                    if t > reset_at && t > cutoff {
                         active.push(t);
                     }
                 }
-                total_deductions = total_deductions.saturating_add(count_events_in_window(
-                    &entry.unfollow_deductions,
-                    reset_at,
-                    cutoff,
-                ));
+                for &t in &entry.unfollow_deductions {
+                    if t > reset_at && t > cutoff {
+                        active_deductions.push(t);
+                    }
+                }
             } else if entry.unfollow_today > 0
                 && entry.unfollow_today_epoch >= self.unfollow_reset_epoch
                 && entry.updated_at > reset_at
-                && entry.updated_at >= cutoff
+                && entry.updated_at > cutoff
             {
                 let n = (entry.unfollow_today as usize).min(1000);
                 active.resize(active.len() + n, entry.updated_at);
             }
         }
-        if active.is_empty() || total_deductions >= active.len() {
-            return (None, None);
-        }
-        active.sort_unstable();
-        if total_deductions > 0 {
-            let keep = active.len() - total_deductions;
-            active.truncate(keep);
-        }
-        let next_at = active.first().map(|&t| t.saturating_add(window_secs));
-        let full_at = active.last().map(|&t| t.saturating_add(window_secs));
-        (next_at, full_at)
+        compute_window_reset_times_with_deductions(&active, &active_deductions, window_secs)
     }
 
     pub fn max_follow_event_ts(&self) -> u64 {
@@ -1318,11 +1367,107 @@ mod tests {
         assert_eq!(u_next, Some((now - 3600) + window_secs));
         assert_eq!(u_full, Some((now - 3600) + window_secs));
 
-        // 1時間ウィンドウでは cutoff = now - 3600（境界含む）により [now-3600, now-600, now-120] から
-        // 減算1件を除いた [now-3600, now-600] が有効となる
-        assert_eq!(acc.effective_window_follow_count(now, 1), 2);
+        // 1時間ウィンドウでは cutoff = now - 3600 と一致する (now - 3600) はちょうど期限切れ（残時間 0 秒）
+        // 1秒前 (now - 1) ではまだ有効で、ちょうど now に減少・期限切れとなる
+        assert_eq!(acc.effective_window_follow_count(now - 1, 1), 2);
+        let (f_next_before, f_full_before) = acc.effective_window_follow_reset_times(now - 1, 1);
+        assert_eq!(f_next_before, Some(now));
+        assert_eq!(f_full_before, Some((now - 600) + 3600));
+
+        assert_eq!(acc.effective_window_follow_count(now, 1), 1);
         let (f_next_1h, f_full_1h) = acc.effective_window_follow_reset_times(now, 1);
-        assert_eq!(f_next_1h, Some(now));
+        assert_eq!(f_next_1h, Some((now - 600) + 3600));
         assert_eq!(f_full_1h, Some((now - 600) + 3600));
+    }
+
+    #[test]
+    fn window_reset_times_handle_deductions_before_newer_or_same_second_follows() {
+        let now: u64 = 1_795_400_000;
+        let window_secs: u64 = 3600;
+
+        // ケース1: 減算 (now - 500) の後に別端末で新規フォロー (now - 120) が発生した場合
+        // (now - 600) 期限切れで一度 0 になるが、(now - 500) の減算期限切れで 1 に戻るため、
+        // 完全リセットは (now - 120) + window_secs になる。
+        let mut acc1 = AccountFollowLedger {
+            date: "2026-11-28".to_string(),
+            ..Default::default()
+        };
+        acc1.devices.insert(
+            "win-1".to_string(),
+            DeviceFollowEntry {
+                follow_events: vec![now - 1800, now - 600, now - 120],
+                updated_at: now - 120,
+                ..Default::default()
+            },
+        );
+        acc1.devices.insert(
+            "and-1".to_string(),
+            DeviceFollowEntry {
+                follow_deductions: vec![now - 500],
+                updated_at: now - 500,
+                ..Default::default()
+            },
+        );
+        assert_eq!(acc1.effective_window_follow_count(now, 1), 2);
+        let (next1, full1) = acc1.effective_window_follow_reset_times(now, 1);
+        assert_eq!(next1, Some((now - 1800) + window_secs));
+        assert_eq!(full1, Some((now - 120) + window_secs));
+        assert_eq!(acc1.effective_window_follow_count(full1.unwrap() - 1, 1), 1);
+        assert_eq!(acc1.effective_window_follow_count(full1.unwrap(), 1), 0);
+
+        // ケース2: 減算が既存イベントより古い場合 ([now-300, now-100], deduction=[now-500])
+        // カウント1が0に減るのは (now - 100) + window_secs のタイミング
+        let mut acc2 = AccountFollowLedger {
+            date: "2026-11-28".to_string(),
+            ..Default::default()
+        };
+        acc2.devices.insert(
+            "win-1".to_string(),
+            DeviceFollowEntry {
+                follow_events: vec![now - 300, now - 100],
+                updated_at: now - 100,
+                ..Default::default()
+            },
+        );
+        acc2.devices.insert(
+            "and-1".to_string(),
+            DeviceFollowEntry {
+                follow_deductions: vec![now - 500],
+                updated_at: now - 500,
+                ..Default::default()
+            },
+        );
+        assert_eq!(acc2.effective_window_follow_count(now, 1), 1);
+        let (next2, full2) = acc2.effective_window_follow_reset_times(now, 1);
+        assert_eq!(next2, Some((now - 100) + window_secs));
+        assert_eq!(full2, Some((now - 100) + window_secs));
+        assert_eq!(acc2.effective_window_follow_count(next2.unwrap() - 1, 1), 1);
+        assert_eq!(acc2.effective_window_follow_count(next2.unwrap(), 1), 0);
+
+        // ケース3: 同一秒にイベントと減算が同時に期限切れとなる場合 ([now-600, now-200], deduction=[now-600])
+        let mut acc3 = AccountFollowLedger {
+            date: "2026-11-28".to_string(),
+            ..Default::default()
+        };
+        acc3.devices.insert(
+            "win-1".to_string(),
+            DeviceFollowEntry {
+                follow_events: vec![now - 600, now - 200],
+                updated_at: now - 200,
+                ..Default::default()
+            },
+        );
+        acc3.devices.insert(
+            "and-1".to_string(),
+            DeviceFollowEntry {
+                follow_deductions: vec![now - 600],
+                updated_at: now - 600,
+                ..Default::default()
+            },
+        );
+        assert_eq!(acc3.effective_window_follow_count(now, 1), 1);
+        let (next3, full3) = acc3.effective_window_follow_reset_times(now, 1);
+        assert_eq!(next3, Some((now - 200) + window_secs));
+        assert_eq!(full3, Some((now - 200) + window_secs));
     }
 }

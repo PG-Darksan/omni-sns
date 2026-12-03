@@ -186,6 +186,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (state == AppLifecycleState.resumed) {
       // バックグラウンド中に Android LMK で終了したアクティブタブを復帰時に自動再構築する
       _syncActiveWebViews(forceNotifyActive: true);
+      // 長時間バックグラウンド復帰直後に期限切れカウント・リセット残り時間を即座に再計算する
+      _refreshFollowWindowCounts();
     } else if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.inactive ||
         state == AppLifecycleState.detached) {
@@ -267,12 +269,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           await widget.store.loadFollowSyncState();
       final followHistory = await widget.store.loadFollowHistory();
       final today = formatLocalYmd(DateTime.now());
-      final (instances, _) = projectLedgerToInstances(
+      final (instances, projectedChanged) = projectLedgerToInstances(
         loadedInstances,
         followLedger,
         today,
         windowHours: settings.followWindowHours,
       );
+      if (projectedChanged) {
+        unawaited(widget.store.saveState(settings, instances));
+      }
       final multiProfile = await OmniWebViewManager.isMultiProfileSupported();
 
       for (final inst in instances) {
@@ -654,23 +659,35 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         lastSiblingIdx >= 0 ? lastSiblingIdx + 1 : _instances.length;
 
     _lastActiveByGroup[groupKey] = inst.instanceId;
+    final nextList = List<ServiceInstance>.from(_instances)..insert(insertAt, inst);
+    for (var i = 0; i < nextList.length; i++) {
+      if (nextList[i].order != i) {
+        nextList[i] = nextList[i].copyWith(order: i);
+      }
+    }
+    final (projectedList, _) = projectLedgerToInstances(
+      nextList,
+      _followLedger,
+      formatLocalYmd(DateTime.now()),
+      windowHours: _settings.followWindowHours,
+    );
+    final restoredInst = projectedList[insertAt];
     setState(() {
       _archivedInstances.removeAt(idx);
-      _instances.insert(insertAt, inst);
-      _reindexInstances();
-      _runtimeMap[inst.instanceId] = TabRuntimeState(
-        currentUrl: inst.url,
-        title: inst.name,
+      _instances = projectedList;
+      _runtimeMap[restoredInst.instanceId] = TabRuntimeState(
+        currentUrl: restoredInst.url,
+        title: restoredInst.name,
         isSleeping: true,
       );
       _isGmailOpen = false;
-      _settings = _settings.copyWith(activeInstanceId: inst.instanceId);
+      _settings = _settings.copyWith(activeInstanceId: restoredInst.instanceId);
     });
-    _ensureController(inst);
+    _ensureController(restoredInst);
     _syncActiveWebViews();
     await _persist();
     await _persistArchived();
-    _showSnack('「${_formatArchivedDisplayTitle(inst)}」をログイン記憶から呼び出しました');
+    _showSnack('「${_formatArchivedDisplayTitle(restoredInst)}」をログイン記憶から呼び出しました');
   }
 
   Future<void> _purgeArchivedInstance(String instanceId) async {
@@ -1193,10 +1210,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     ) {
       if (ctrl.isDisposed) return;
       final pkey = detectFollowHistoryPlatformKeyFromUrl(pageUrl);
-      if (pkey == null) return;
+      if (pkey == null && !cleared) return;
       final actorId = _resolveFollowHistoryActorId(instanceId, pageUrl);
       final snapshot = _followHistory.buildJsSnapshot(
-        platformKey: pkey,
+        platformKey: pkey ?? '',
         viewerActorId: actorId,
         shareAcrossAccounts: share,
         actorLabels: labels,
@@ -1239,9 +1256,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final rawTargets = decoded['targets'];
     if (rawTargets is! List || rawTargets.isEmpty) return;
 
-    final rawPlatform = (decoded['platform'] as String?) ?? '';
-    final platformKey = detectFollowHistoryPlatformKeyFromUrl(pageUrl) ??
-        normalizeFollowHistoryPlatformKey(rawPlatform);
+    // プラットフォームキーは JS 申告値を信用せず検証済みページ URL からのみ決定する
+    final platformKey = detectFollowHistoryPlatformKeyFromUrl(pageUrl);
     if (platformKey == null) return;
 
     final inputs = <FollowHistoryTargetInput>[];
@@ -2539,7 +2555,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           entry.today > 0 &&
           entry.todayEpoch >= acc.resetEpoch &&
           entry.updatedAt > acc.followResetAt &&
-          entry.updatedAt >= cutoff) {
+          entry.updatedAt > cutoff) {
         final seedTs = entry.updatedAt > acc.followResetAt
             ? entry.updatedAt
             : acc.followResetAt + 1;
@@ -2660,7 +2676,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         }
       }
       final updatedList = List<ServiceInstance>.from(_instances);
-      updatedList[idx] = updatedList[idx].copyWith(followEvents: const []);
+      updatedList[idx] = updatedList[idx].copyWith(
+        followEvents: const [],
+        unfollowEvents: const [],
+      );
       final (projected, _) = projectLedgerToInstances(
         updatedList,
         _followLedger,
@@ -2743,7 +2762,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           entry.unfollowToday > 0 &&
           entry.unfollowTodayEpoch >= acc.unfollowResetEpoch &&
           entry.updatedAt > acc.unfollowResetAt &&
-          entry.updatedAt >= cutoff) {
+          entry.updatedAt > cutoff) {
         final seedTs = entry.updatedAt > acc.unfollowResetAt
             ? entry.updatedAt
             : acc.unfollowResetAt + 1;
@@ -2866,7 +2885,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         }
       }
       final updatedList = List<ServiceInstance>.from(_instances);
-      updatedList[idx] = updatedList[idx].copyWith(unfollowEvents: const []);
+      updatedList[idx] = updatedList[idx].copyWith(
+        followEvents: const [],
+        unfollowEvents: const [],
+      );
       final (projected, _) = projectLedgerToInstances(
         updatedList,
         _followLedger,
@@ -3384,18 +3406,27 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             setState(() {
               _instances = _instances
                   .map(
-                    (i) => i.copyWith(
-                      clearDetectedHandle: true,
-                      clearSnsStats: true,
-                      clearFollowResetTimes: true,
-                      clearUnfollowResetTimes: true,
-                      followCountToday: 0,
-                      followCountTotal: 0,
-                      unfollowCountToday: 0,
-                      unfollowCountTotal: 0,
-                      followEvents: const [],
-                      unfollowEvents: const [],
-                    ),
+                    (i) {
+                      final clearAutoLabel = i.detectedHandle != null &&
+                          i.accountLabel
+                                  ?.trim()
+                                  .replaceFirst(RegExp(r'^@+'), '')
+                                  .toLowerCase() ==
+                              i.detectedHandle!.toLowerCase();
+                      return i.copyWith(
+                        clearDetectedHandle: true,
+                        clearAccountLabel: clearAutoLabel,
+                        clearSnsStats: true,
+                        clearFollowResetTimes: true,
+                        clearUnfollowResetTimes: true,
+                        followCountToday: 0,
+                        followCountTotal: 0,
+                        unfollowCountToday: 0,
+                        unfollowCountTotal: 0,
+                        followEvents: const [],
+                        unfollowEvents: const [],
+                      );
+                    },
                   )
                   .toList();
             });
@@ -7555,10 +7586,24 @@ class _FollowCounterSheetState extends State<_FollowCounterSheet> {
         final winH = widget.getFollowWindowHours();
         final (fNext, fFull) = current.effectiveFollowResetTimes(winH, now);
         final (uNext, uFull) = current.effectiveUnfollowResetTimes(winH, now);
-        final expired = (fNext != null && nowSecs >= fNext) ||
+        final countChanged =
+            current.effectiveFollowCountInWindow(winH, now) !=
+                current.followCountToday ||
+            current.effectiveUnfollowCountInWindow(winH, now) !=
+                current.unfollowCountToday;
+        final expired = countChanged ||
+            (fNext != null && nowSecs >= fNext) ||
             (fFull != null && nowSecs >= fFull) ||
             (uNext != null && nowSecs >= uNext) ||
-            (uFull != null && nowSecs >= uFull);
+            (uFull != null && nowSecs >= uFull) ||
+            (current.followNextResetAt != null &&
+                nowSecs >= current.followNextResetAt!) ||
+            (current.followFullResetAt != null &&
+                nowSecs >= current.followFullResetAt!) ||
+            (current.unfollowNextResetAt != null &&
+                nowSecs >= current.unfollowNextResetAt!) ||
+            (current.unfollowFullResetAt != null &&
+                nowSecs >= current.unfollowFullResetAt!);
         if (expired) {
           widget.onRefreshFollowCounts();
         }

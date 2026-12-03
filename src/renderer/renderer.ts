@@ -1114,6 +1114,163 @@ function getCounterTargetInfo(): CounterTargetInfo {
   return { target: fallbackPool[0], isCrossSite: true, effectiveService: detectedService };
 }
 
+function hasExpiredFollowCounter(inst: ServiceInstance, nowSecs: number): boolean {
+  if ((inst.followCountToday ?? 0) > 0) {
+    if (
+      (typeof inst.followNextResetAt === 'number' &&
+        inst.followNextResetAt > 0 &&
+        nowSecs >= inst.followNextResetAt) ||
+      (typeof inst.followFullResetAt === 'number' &&
+        inst.followFullResetAt > 0 &&
+        nowSecs >= inst.followFullResetAt)
+    ) {
+      return true;
+    }
+  }
+  if ((inst.unfollowCountToday ?? 0) > 0) {
+    if (
+      (typeof inst.unfollowNextResetAt === 'number' &&
+        inst.unfollowNextResetAt > 0 &&
+        nowSecs >= inst.unfollowNextResetAt) ||
+      (typeof inst.unfollowFullResetAt === 'number' &&
+        inst.unfollowFullResetAt > 0 &&
+        nowSecs >= inst.unfollowFullResetAt)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function refreshFollowCountsSilently(): void {
+  if (followModalRefreshing) return;
+  followModalRefreshing = true;
+  void omniApi
+    .refreshFollowCounts()
+    .then((cfg) => {
+      state.config = cfg;
+      renderToolbarAndViewport();
+      if (!el('follow-modal').classList.contains('hidden')) {
+        renderFollowModal();
+      }
+    })
+    .catch(() => {})
+    .finally(() => {
+      followModalRefreshing = false;
+    });
+}
+
+function updateFollowCounterTooltip(triggerRefreshIfExpired = false): void {
+  const followBtn = el<HTMLButtonElement>('btn-follow-counter');
+  const collapsedFollowBtn = el<HTMLButtonElement>('btn-collapsed-follow');
+  const counterInfo = getCounterTargetInfo();
+  const counterInst = counterInfo.target;
+  if (counterInst) {
+    const todayFollow = counterInst.followCountToday ?? 0;
+    const todayUnfollow = counterInst.unfollowCountToday ?? 0;
+    const liveParts: string[] = [];
+    if (counterInfo.isCrossSite) {
+      liveParts.push(`${getInstanceDisplayTitle(counterInst)} を表示中`);
+    }
+    if (counterInst.detectedHandle) liveParts.push(`@${counterInst.detectedHandle}`);
+    if (typeof counterInst.snsFollowingCount === 'number') {
+      liveParts.push(`SNS実フォロー中 ${counterInst.snsFollowingCount.toLocaleString()}人`);
+    }
+    if (typeof counterInst.snsFollowersCount === 'number') {
+      liveParts.push(`フォロワー ${counterInst.snsFollowersCount.toLocaleString()}人`);
+    }
+    const winH = Math.max(1, Math.min(168, state.config?.settings.followWindowHours ?? 24));
+    const baseTip = `直近${winH}時間 · フォロー ${todayFollow} / アンフォロー ${todayUnfollow}`;
+    const nowSecs = Math.floor(Date.now() / 1000);
+    const resetTips: string[] = [];
+    if (todayFollow > 0 && typeof counterInst.followFullResetAt === 'number' && counterInst.followFullResetAt > 0) {
+      const nextR =
+        typeof counterInst.followNextResetAt === 'number' && counterInst.followNextResetAt > 0
+          ? counterInst.followNextResetAt
+          : counterInst.followFullResetAt;
+      const fullR = counterInst.followFullResetAt;
+      if (todayFollow > 1 && fullR - nextR >= 60) {
+        resetTips.push(
+          `フォロー回復: 次回 ${formatResetRemaining(nextR - nowSecs)} / 全リセット ${formatResetRemaining(fullR - nowSecs)}`
+        );
+      } else {
+        resetTips.push(`フォローリセットまで: ${formatResetRemaining(fullR - nowSecs)}`);
+      }
+    }
+    if (
+      todayUnfollow > 0 &&
+      typeof counterInst.unfollowFullResetAt === 'number' &&
+      counterInst.unfollowFullResetAt > 0
+    ) {
+      const nextR =
+        typeof counterInst.unfollowNextResetAt === 'number' && counterInst.unfollowNextResetAt > 0
+          ? counterInst.unfollowNextResetAt
+          : counterInst.unfollowFullResetAt;
+      const fullR = counterInst.unfollowFullResetAt;
+      if (todayUnfollow > 1 && fullR - nextR >= 60) {
+        resetTips.push(
+          `解除回復: 次回 ${formatResetRemaining(nextR - nowSecs)} / 全リセット ${formatResetRemaining(fullR - nowSecs)}`
+        );
+      } else {
+        resetTips.push(`解除リセットまで: ${formatResetRemaining(fullR - nowSecs)}`);
+      }
+    }
+    const tipLines = [baseTip];
+    if (resetTips.length > 0) tipLines.push(...resetTips);
+    if (liveParts.length > 0) tipLines.push(liveParts.join(' · '));
+    const followTip = tipLines.join('\n');
+    followBtn.title = followTip;
+    collapsedFollowBtn.title = followTip;
+    if (triggerRefreshIfExpired && hasExpiredFollowCounter(counterInst, nowSecs)) {
+      refreshFollowCountsSilently();
+    }
+  } else if (counterInfo.isCrossSite && counterInfo.effectiveService) {
+    const svcName =
+      getCatalogService(counterInfo.effectiveService)?.name ?? counterInfo.effectiveService;
+    const tip = `${svcName} を表示中（サービス一覧に ${svcName} を追加するとカウントできます）`;
+    followBtn.title = tip;
+    collapsedFollowBtn.title = tip;
+  } else {
+    followBtn.title = '';
+    collapsedFollowBtn.title = '';
+  }
+}
+
+function updateFollowCounterControls(): void {
+  const followBtn = el<HTMLButtonElement>('btn-follow-counter');
+  const followLabelEl = el<HTMLElement>('follow-pill-label');
+  const followTodayEl = el<HTMLElement>('follow-today-count');
+  const unfollowSepEl = el<HTMLElement>('unfollow-pill-sep');
+  const unfollowTodayEl = el<HTMLElement>('unfollow-today-count');
+  const collapsedFollowBtn = el<HTMLButtonElement>('btn-collapsed-follow');
+  const collapsedFollowEl = el<HTMLSpanElement>('collapsed-follow-count');
+
+  const counterInfo = getCounterTargetInfo();
+  const counterInst = counterInfo.target;
+  const todayFollow = counterInst?.followCountToday ?? 0;
+  const todayUnfollow = counterInst?.unfollowCountToday ?? 0;
+  followBtn.disabled = !counterInst;
+  collapsedFollowBtn.disabled = !counterInst;
+  const crossBadge = counterInfo.isCrossSite && counterInst ? counterInst.badge : '';
+  followLabelEl.textContent = crossBadge;
+  followLabelEl.classList.toggle('hidden', !crossBadge);
+  followTodayEl.textContent = String(todayFollow);
+  unfollowTodayEl.textContent = `-${todayUnfollow}`;
+  const showUnfollowPill = todayUnfollow > 0;
+  unfollowSepEl.classList.toggle('hidden', !showUnfollowPill);
+  unfollowTodayEl.classList.toggle('hidden', !showUnfollowPill);
+  const crossPrefix = crossBadge ? `${crossBadge} ` : '';
+  collapsedFollowEl.textContent = showUnfollowPill
+    ? `${crossPrefix}${todayFollow}/-${todayUnfollow}`
+    : `${crossPrefix}${todayFollow}`;
+  followBtn.classList.toggle('has-count', todayFollow > 0 || todayUnfollow > 0);
+  collapsedFollowBtn.classList.toggle('has-count', todayFollow > 0 || todayUnfollow > 0);
+  updateFollowCounterTooltip(false);
+  if (!el('follow-modal').classList.contains('hidden')) {
+    renderFollowModal();
+  }
+}
+
 function renderToolbarAndViewport(): void {
   const active = getActiveInstance();
   const rt = active ? state.runtimeMap.get(active.instanceId) : undefined;
@@ -1180,10 +1337,15 @@ function renderToolbarAndViewport(): void {
       collapsedFollowEl.textContent = '0';
       followBtn.classList.remove('has-count');
       collapsedFollowBtn.classList.remove('has-count');
+      followBtn.title = '';
+      collapsedFollowBtn.title = '';
       uaBtn.textContent = 'PC版';
       uaBtn.classList.remove('mobile-mode');
       muteBtn.innerHTML = ICON_VOLUME_ON;
       zoomResetBtn.textContent = '100%';
+    } else {
+      collapsedNewTabBtn.disabled = false;
+      updateFollowCounterControls();
     }
     return;
   }
@@ -1205,6 +1367,8 @@ function renderToolbarAndViewport(): void {
     collapsedFollowEl.textContent = '0';
     followBtn.classList.remove('has-count');
     collapsedFollowBtn.classList.remove('has-count');
+    followBtn.title = '';
+    collapsedFollowBtn.title = '';
     uaBtn.textContent = 'PC版';
     uaBtn.classList.remove('mobile-mode');
     muteBtn.innerHTML = ICON_VOLUME_ON;
@@ -1214,83 +1378,10 @@ function renderToolbarAndViewport(): void {
   }
 
   const displayTitle = getActiveDisplayTitle();
-  const counterInfo = getCounterTargetInfo();
-  const counterInst = counterInfo.target;
-  const todayFollow = counterInst?.followCountToday ?? 0;
-  const todayUnfollow = counterInst?.unfollowCountToday ?? 0;
-  followBtn.disabled = !counterInst;
   collapsedNewTabBtn.disabled = false;
-  collapsedFollowBtn.disabled = !counterInst;
   collapsedReloadBtn.disabled = false;
   copyUrlBtn.disabled = false;
-  const crossBadge = counterInfo.isCrossSite && counterInst ? counterInst.badge : '';
-  followLabelEl.textContent = crossBadge;
-  followLabelEl.classList.toggle('hidden', !crossBadge);
-  followTodayEl.textContent = String(todayFollow);
-  unfollowTodayEl.textContent = `-${todayUnfollow}`;
-  const showUnfollowPill = todayUnfollow > 0;
-  unfollowSepEl.classList.toggle('hidden', !showUnfollowPill);
-  unfollowTodayEl.classList.toggle('hidden', !showUnfollowPill);
-  const crossPrefix = crossBadge ? `${crossBadge} ` : '';
-  collapsedFollowEl.textContent = showUnfollowPill
-    ? `${crossPrefix}${todayFollow}/-${todayUnfollow}`
-    : `${crossPrefix}${todayFollow}`;
-  followBtn.classList.toggle('has-count', todayFollow > 0 || todayUnfollow > 0);
-  collapsedFollowBtn.classList.toggle('has-count', todayFollow > 0 || todayUnfollow > 0);
-  if (counterInst) {
-    const liveParts: string[] = [];
-    if (counterInfo.isCrossSite) {
-      liveParts.push(`${getInstanceDisplayTitle(counterInst)} を表示中`);
-    }
-    if (counterInst.detectedHandle) liveParts.push(`@${counterInst.detectedHandle}`);
-    if (typeof counterInst.snsFollowingCount === 'number') {
-      liveParts.push(`SNS実フォロー中 ${counterInst.snsFollowingCount.toLocaleString()}人`);
-    }
-    if (typeof counterInst.snsFollowersCount === 'number') {
-      liveParts.push(`フォロワー ${counterInst.snsFollowersCount.toLocaleString()}人`);
-    }
-    const winH = Math.max(1, Math.min(168, state.config?.settings.followWindowHours ?? 24));
-    const baseTip = `直近${winH}時間 · フォロー ${todayFollow} / アンフォロー ${todayUnfollow}`;
-    const nowSecs = Math.floor(Date.now() / 1000);
-    const resetTips: string[] = [];
-    if (todayFollow > 0 && typeof counterInst.followFullResetAt === 'number') {
-      const nextR = counterInst.followNextResetAt ?? counterInst.followFullResetAt;
-      const fullR = counterInst.followFullResetAt;
-      if (fullR - nextR >= 60) {
-        resetTips.push(
-          `フォロー回復: 次回 ${formatResetRemaining(nextR - nowSecs)} / 全リセット ${formatResetRemaining(fullR - nowSecs)}`
-        );
-      } else {
-        resetTips.push(`フォローリセットまで: ${formatResetRemaining(fullR - nowSecs)}`);
-      }
-    }
-    if (todayUnfollow > 0 && typeof counterInst.unfollowFullResetAt === 'number') {
-      const nextR = counterInst.unfollowNextResetAt ?? counterInst.unfollowFullResetAt;
-      const fullR = counterInst.unfollowFullResetAt;
-      if (fullR - nextR >= 60) {
-        resetTips.push(
-          `解除回復: 次回 ${formatResetRemaining(nextR - nowSecs)} / 全リセット ${formatResetRemaining(fullR - nowSecs)}`
-        );
-      } else {
-        resetTips.push(`解除リセットまで: ${formatResetRemaining(fullR - nowSecs)}`);
-      }
-    }
-    const tipLines = [baseTip];
-    if (resetTips.length > 0) tipLines.push(...resetTips);
-    if (liveParts.length > 0) tipLines.push(liveParts.join(' · '));
-    const followTip = tipLines.join('\n');
-    followBtn.title = followTip;
-    collapsedFollowBtn.title = followTip;
-  } else if (counterInfo.isCrossSite && counterInfo.effectiveService) {
-    const svcName =
-      getCatalogService(counterInfo.effectiveService)?.name ?? counterInfo.effectiveService;
-    const tip = `${svcName} を表示中（サービス一覧に ${svcName} を追加するとカウントできます）`;
-    followBtn.title = tip;
-    collapsedFollowBtn.title = tip;
-  }
-  if (!el('follow-modal').classList.contains('hidden')) {
-    renderFollowModal();
-  }
+  updateFollowCounterControls();
   backBtn.disabled = !rt?.canGoBack;
   fwdBtn.disabled = !rt?.canGoForward;
 
@@ -3045,8 +3136,25 @@ function bindEvents(): void {
   el<HTMLButtonElement>('btn-collapsed-reload').addEventListener('click', (e) =>
     void runActiveAction(e.shiftKey ? 'hard-reload' : 'reload')
   );
-  el<HTMLButtonElement>('btn-follow-counter').addEventListener('click', () => void openFollowModal());
-  el<HTMLButtonElement>('btn-collapsed-follow').addEventListener('click', () => void openFollowModal());
+  const followCounterBtn = el<HTMLButtonElement>('btn-follow-counter');
+  const collapsedFollowCounterBtn = el<HTMLButtonElement>('btn-collapsed-follow');
+  followCounterBtn.addEventListener('click', () => void openFollowModal());
+  collapsedFollowCounterBtn.addEventListener('click', () => void openFollowModal());
+  const refreshHeaderFollowTooltip = () => updateFollowCounterTooltip(true);
+  followCounterBtn.addEventListener('mouseenter', refreshHeaderFollowTooltip);
+  followCounterBtn.addEventListener('focus', refreshHeaderFollowTooltip);
+  collapsedFollowCounterBtn.addEventListener('mouseenter', refreshHeaderFollowTooltip);
+  collapsedFollowCounterBtn.addEventListener('focus', refreshHeaderFollowTooltip);
+  window.addEventListener('focus', () => {
+    const instances = state.config?.instances;
+    if (!instances || instances.length === 0) return;
+    const nowSecs = Math.floor(Date.now() / 1000);
+    if (instances.some((inst) => hasExpiredFollowCounter(inst, nowSecs))) {
+      refreshFollowCountsSilently();
+    } else {
+      updateFollowCounterTooltip(false);
+    }
+  });
   el<HTMLButtonElement>('btn-close-follow').addEventListener('click', () => void closeFollowModal());
   el<HTMLDivElement>('follow-modal').addEventListener('click', (e) => {
     if (e.target === el('follow-modal')) {
