@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Default capability for OmniSNS shell UI webview",
+  "description": "Default capability for Omnia shell UI webview",
   "webviews": ["shell"],
   "permissions": [
     "core:default"

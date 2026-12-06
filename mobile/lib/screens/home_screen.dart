@@ -4744,7 +4744,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                             ),
                           )
                         : active == null
-                        ? const Text('OmniSNS')
+                        ? const Text('Omnia')
                         : active.isDesktopUa
                         ? Container(
                             padding: const EdgeInsets.symmetric(
@@ -5417,7 +5417,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   ] else
                     const Expanded(
                       child: Text(
-                        'OmniSNS',
+                        'Omnia',
                         style: TextStyle(
                           fontSize: 12.5,
                           fontWeight: FontWeight.bold,
@@ -6601,7 +6601,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          'OmniSNS',
+                          'Omnia',
                           style: TextStyle(
                             fontSize: 16,
                             fontWeight: FontWeight.bold,
@@ -8428,7 +8428,7 @@ class _FollowCounterSheetState extends State<_FollowCounterSheet> {
                             tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                           ),
                           onPressed: () => widget.onOpenExternalUrl(
-                            'https://github.com/settings/tokens/new?scopes=gist&description=OmniSNS%20Follow%20Sync',
+                            'https://github.com/settings/tokens/new?scopes=gist&description=Omnia%20Follow%20Sync',
                           ),
                           child: const Text(
                             'Token作成',

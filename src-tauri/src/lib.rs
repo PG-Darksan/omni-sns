@@ -877,14 +877,14 @@ fn resolve_config_path(app: &AppHandle) -> PathBuf {
 }
 
 fn setup_tray(app: &AppHandle, shared: SharedState) -> tauri::Result<()> {
-    let show_item = MenuItem::with_id(app, "show", "OmniSNS を表示", true, None::<&str>)?;
+    let show_item = MenuItem::with_id(app, "show", "Omnia を表示", true, None::<&str>)?;
     let sep = PredefinedMenuItem::separator(app)?;
     let quit_item = MenuItem::with_id(app, "quit", "終了", true, None::<&str>)?;
 
     let menu = Menu::with_items(app, &[&show_item, &sep, &quit_item])?;
 
     let mut tray_builder = TrayIconBuilder::with_id("main-tray")
-        .tooltip("OmniSNS - All-in-One SNS Desk")
+        .tooltip("Omnia - All-in-One SNS Desk")
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(move |app, event| match event.id().as_ref() {
@@ -986,7 +986,7 @@ pub fn run() {
             };
 
             let mut win_builder = WindowBuilder::new(app, "main")
-                .title("OmniSNS")
+                .title("Omnia")
                 .inner_size(init_w, init_h)
                 .min_inner_size(960.0, 620.0)
                 .background_color(bg_color)
@@ -1389,5 +1389,5 @@ pub fn run() {
             jev_clear_error
         ])
         .run(tauri::generate_context!())
-        .expect("error while running OmniSNS");
+        .expect("error while running Omnia");
 }

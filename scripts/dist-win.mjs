@@ -8,7 +8,11 @@ const __dirname = path.dirname(__filename);
 const rootDir = path.resolve(__dirname, '..');
 
 const pkg = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf-8'));
+const tauriConf = JSON.parse(
+  fs.readFileSync(path.join(rootDir, 'src-tauri', 'tauri.conf.json'), 'utf-8')
+);
 const version = pkg.version || '1.0.0';
+const productName = tauriConf.productName || 'Omnia';
 
 function run(command) {
   console.log(`[dist:win] Running: ${command}`);
@@ -35,6 +39,7 @@ function main() {
     '.icon-ico',
     'builder-debug.yml',
     'latest.yml',
+    `${productName}-${version}-win-x64-setup.exe.blockmap`,
     `OmniSNS-${version}-win-x64-setup.exe.blockmap`
   ]) {
     const stalePath = path.join(releaseDir, stale);
@@ -45,7 +50,7 @@ function main() {
 
   const targetReleaseDir = path.join(rootDir, 'src-tauri', 'target', 'release');
   const portableSrc = path.join(targetReleaseDir, 'omni-sns.exe');
-  const portableDst = path.join(releaseDir, `OmniSNS-${version}-win-x64-portable.exe`);
+  const portableDst = path.join(releaseDir, `${productName}-${version}-win-x64-portable.exe`);
 
   if (!fs.existsSync(portableSrc)) {
     throw new Error(`Expected release executable not found: ${portableSrc}`);
@@ -55,18 +60,25 @@ function main() {
   const nsisDir = path.join(targetReleaseDir, 'bundle', 'nsis');
   const nsisCandidates = fs
     .readdirSync(nsisDir)
-    .filter((name) => name.toLowerCase().endsWith('.exe'));
+    .filter((name) => name.toLowerCase().endsWith('.exe'))
+    .map((name) => ({ name, mtime: fs.statSync(path.join(nsisDir, name)).mtimeMs }))
+    .sort((a, b) => b.mtime - a.mtime);
   const nsisExe =
-    nsisCandidates.find((name) => name.includes(`_${version}_`) || name.includes(`-${version}-`)) ??
-    nsisCandidates
-      .map((name) => ({ name, mtime: fs.statSync(path.join(nsisDir, name)).mtimeMs }))
-      .sort((a, b) => b.mtime - a.mtime)[0]?.name;
+    nsisCandidates.find(
+      ({ name }) =>
+        name.startsWith(`${productName}_`) &&
+        (name.includes(`_${version}_`) || name.includes(`-${version}-`))
+    )?.name ??
+    nsisCandidates.find(
+      ({ name }) => name.includes(`_${version}_`) || name.includes(`-${version}-`)
+    )?.name ??
+    nsisCandidates[0]?.name;
   if (!nsisExe) {
     throw new Error(`Expected NSIS installer not found in: ${nsisDir}`);
   }
 
   const setupSrc = path.join(nsisDir, nsisExe);
-  const setupDst = path.join(releaseDir, `OmniSNS-${version}-win-x64-setup.exe`);
+  const setupDst = path.join(releaseDir, `${productName}-${version}-win-x64-setup.exe`);
   fs.copyFileSync(setupSrc, setupDst);
 
   const portableSize = fs.statSync(portableDst).size;
