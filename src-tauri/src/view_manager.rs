@@ -645,9 +645,9 @@ pub fn update_window_title(app: &AppHandle, shared: &SharedState) {
             }
         }
         if total > 0 {
-            format!("({total}) Omnia")
+            format!("({total}) MultiDock")
         } else {
-            "Omnia".to_string()
+            "MultiDock".to_string()
         }
     };
 
@@ -1110,9 +1110,9 @@ pub fn emit_state_updated(app: &AppHandle, shared: &SharedState) {
             }
         }
         let title = if total_unread > 0 {
-            format!("({total_unread}) Omnia")
+            format!("({total_unread}) MultiDock")
         } else {
-            "Omnia".to_string()
+            "MultiDock".to_string()
         };
         let payload = crate::models::StateUpdatedPayload {
             config: cfg,

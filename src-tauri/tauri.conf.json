@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Omnia",
+  "productName": "MultiDock",
   "version": "1.8.11",
   "identifier": "com.pgdarksan.omnisns",
   "build": {

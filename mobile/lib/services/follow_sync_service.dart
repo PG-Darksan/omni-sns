@@ -114,7 +114,7 @@ class FollowSyncService {
       final uri = Uri.https('api.github.com', path);
       final req = await client.openUrl(method, uri).timeout(_kRequestTimeout);
       req.followRedirects = false;
-      req.headers.set(HttpHeaders.userAgentHeader, 'Omnia-Android/1.8');
+      req.headers.set(HttpHeaders.userAgentHeader, 'MultiDock-Android/1.8');
       req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
       req.headers.set(HttpHeaders.acceptHeader, 'application/vnd.github+json');
       req.headers.set('X-GitHub-Api-Version', '2022-11-28');
@@ -158,7 +158,7 @@ class FollowSyncService {
     try {
       final req = await client.getUrl(uri).timeout(_kRequestTimeout);
       req.followRedirects = false;
-      req.headers.set(HttpHeaders.userAgentHeader, 'Omnia-Android/1.8');
+      req.headers.set(HttpHeaders.userAgentHeader, 'MultiDock-Android/1.8');
       // gist.githubusercontent.com の raw_url は署名済み/機能 URL であり API トークン不要。
       // CDN ドメインへ GitHub PAT を送信しない。
       final resp = await req.close().timeout(_kRequestTimeout);
@@ -231,7 +231,7 @@ class FollowSyncService {
         path: '/gists',
         token: cleanToken,
         body: {
-          'description': 'Omnia Follow Counter Sync (Private)',
+          'description': 'MultiDock Follow Counter Sync (Private)',
           'public': false,
           'files': {
             kGistFilename: {'content': contentStr},

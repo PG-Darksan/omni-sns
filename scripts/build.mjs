@@ -52,7 +52,7 @@ async function build() {
     path.join(distDir, 'renderer', 'styles.css')
   );
 
-  console.log('[build] Omnia frontend & catalog build completed successfully.');
+  console.log('[build] MultiDock frontend & catalog build completed successfully.');
 }
 
 build().catch((err) => {

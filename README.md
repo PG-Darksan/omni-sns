@@ -1,6 +1,6 @@
-# Omnia — Windows & Android 向け SNS統合ブラウザ
+# MultiDock — Windows & Android 向け SNS統合ブラウザ
 
-**Omnia**（旧 OmniSNS）は、無料プランのままWebブラウザから **DM / メッセージ送信に対応した主要SNS・メッセンジャー・マッチングアプリ（全44種＋カスタムURL）** を、1つのアプリ内で切り替えて使える統合ブラウザアプリです。
+**MultiDock**（旧 OmniSNS）は、無料プランのままWebブラウザから **DM / メッセージ送信に対応した主要SNS・メッセンジャー・マッチングアプリ（全44種＋カスタムURL）** を、1つのアプリ内で切り替えて使える統合ブラウザアプリです。
 
 - **Windows 版**: Tauri v2 + WebView2 マルチWebView（アカウントごと独立プロファイルによる完全セッション分離 / ヘッダーでの同一SNSアカウント瞬時切替 / 軽量インストーラー＆単体ポータブル `.exe`）
 - **Android 版**: Flutter + AndroidX WebKit Multi-Profile ネイティブWebView（アカウントごと独立プロファイルによる完全セッション分離 / スマホ版UA専用 / DM・チャット欄でのGoogleパスワードマネージャー誤起動抑止 / 下部タブ折り畳み対応 / リリース `.apk`）

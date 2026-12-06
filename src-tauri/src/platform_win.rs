@@ -192,7 +192,7 @@ pub fn winhttp_json_request(
         return Err("不正な HTTPS リクエストパラメータです".to_string());
     }
 
-    let ua = HSTRING::from("Omnia/1.8");
+    let ua = HSTRING::from("MultiDock/1.8");
     let host_h = HSTRING::from(host);
     let method_h = HSTRING::from(method);
     let path_h = HSTRING::from(path);
@@ -378,7 +378,7 @@ pub fn winhttp_request_bytes(
         path_and_query.push_str(q);
     }
 
-    let ua = HSTRING::from("Omnia/1.8");
+    let ua = HSTRING::from("MultiDock/1.8");
     let host_h = HSTRING::from(host);
     let method_h = HSTRING::from(method);
     let path_h = HSTRING::from(path_and_query.as_str());

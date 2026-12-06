@@ -3251,7 +3251,7 @@ function bindEvents(): void {
 
   el<HTMLButtonElement>('btn-follow-open-github-token').addEventListener('click', () => {
     void omniApi.openExternalUrl(
-      'https://github.com/settings/tokens/new?scopes=gist&description=Omnia%20Follow%20Sync'
+      'https://github.com/settings/tokens/new?scopes=gist&description=MultiDock%20Follow%20Sync'
     );
   });
 

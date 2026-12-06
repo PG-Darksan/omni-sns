@@ -21,7 +21,7 @@ class _OmniSnsAppState extends State<OmniSnsApp> {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'Omnia',
+      title: 'MultiDock',
       debugShowCheckedModeBanner: false,
       themeMode: _themeMode,
       theme: ThemeData(

@@ -12,7 +12,7 @@ const tauriConf = JSON.parse(
   fs.readFileSync(path.join(rootDir, 'src-tauri', 'tauri.conf.json'), 'utf-8')
 );
 const version = pkg.version || '1.0.0';
-const productName = tauriConf.productName || 'Omnia';
+const productName = tauriConf.productName || 'MultiDock';
 
 function run(command) {
   console.log(`[dist:win] Running: ${command}`);

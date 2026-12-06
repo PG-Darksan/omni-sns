@@ -906,7 +906,7 @@ pub fn sync_with_github_gist(
         let content_str = serde_json::to_string_pretty(&merged)
             .map_err(|e| format!("JSON生成に失敗しました: {e}"))?;
         let payload = serde_json::json!({
-            "description": "Omnia Follow Counter Sync (Private)",
+            "description": "MultiDock Follow Counter Sync (Private)",
             "public": false,
             "files": {
                 GIST_FILENAME: { "content": content_str }
