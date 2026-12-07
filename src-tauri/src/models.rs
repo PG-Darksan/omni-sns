@@ -172,7 +172,6 @@ impl AccountFilterSettings {
             || self.max_following.is_some()
             || self.min_followers.is_some()
             || self.max_followers.is_some()
-            || self.following_greater_than_followers
     }
 
     pub fn is_active(&self) -> bool {
@@ -197,6 +196,10 @@ impl AccountFilterSettings {
                 self.max_followers = Some(lo);
             }
         }
+        self.following_greater_than_followers = false;
+        if !self.has_any_condition() {
+            self.enabled = false;
+        }
         self
     }
 
@@ -207,7 +210,7 @@ impl AccountFilterSettings {
             "maxFollowing": self.max_following,
             "minFollowers": self.min_followers,
             "maxFollowers": self.max_followers,
-            "followingGreaterThanFollowers": self.following_greater_than_followers,
+            "followingGreaterThanFollowers": false,
         })
     }
 }

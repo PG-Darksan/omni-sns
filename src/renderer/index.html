@@ -104,7 +104,7 @@
             id="btn-collapsed-account-filter"
             type="button"
             class="tool-btn af-pill jev-icon-btn accountbar-collapsed-only"
-            title="アカウント条件フィルタ（F/FW人数・フォロー多め / クリックで設定 / 右クリックでON・OFF切替）"
+            title="アカウント条件フィルタ（フォロー数・フォロワー数 / クリックで設定 / 右クリックでON・OFF切替）"
             aria-label="アカウント条件フィルタ"
           >
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
@@ -131,7 +131,7 @@
             id="btn-add-account"
             type="button"
             class="account-add-btn"
-            title="このSNSに独立セッションの別アカウントを追加"
+            title="ヘッダーにアカウントを追加（SNS・ログイン記憶を選択または新規作成）"
             disabled
           >
             ＋ アカウント追加
@@ -176,7 +176,7 @@
             id="btn-account-filter"
             type="button"
             class="tool-btn af-pill jev-icon-btn"
-            title="アカウント条件フィルタ（フォロー数・フォロワー数・フォロー多め / クリックで設定 / 右クリックでON・OFF切替）"
+            title="アカウント条件フィルタ（フォロー数・フォロワー数 / クリックで設定 / 右クリックでON・OFF切替）"
             aria-label="アカウント条件フィルタ"
           >
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
@@ -269,7 +269,7 @@
       <!-- 表示領域の下余白バー（画面下端の入力欄を引き上げつつ、Jev 分類フィルタ状況・費用と下余白調整を表示） -->
       <footer id="viewport-bottom-bar" class="viewport-bottom-bar">
         <div class="bottom-bar-left">
-          <button id="btn-bottom-af-toggle" type="button" class="bottom-af-toggle" title="アカウント条件フィルタ（F/FW人数・フォロー多め）の ON / OFF を切り替え">条件OFF</button>
+          <button id="btn-bottom-af-toggle" type="button" class="bottom-af-toggle" title="アカウント条件フィルタ（フォロー数・フォロワー数）の ON / OFF を切り替え">条件OFF</button>
           <button id="btn-bottom-af-open" type="button" class="bottom-af-status" title="クリックでアカウント条件フィルタを設定（無料）">
             <span id="bottom-af-text">条件フィルタ OFF</span>
           </button>
@@ -733,6 +733,37 @@
     </div>
   </div>
 
+  <!-- ヘッダーにアカウントを追加モーダル（SNS選択・ログイン記憶呼び出し・新規作成） -->
+  <div id="header-add-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="header-add-title">
+    <div class="modal-dialog modal-md header-add-dialog">
+      <div class="modal-header">
+        <div>
+          <h2 id="header-add-title">ヘッダーにアカウントを追加</h2>
+          <p class="modal-subtitle">SNSと開くアカウントを選択肢から選ぶか、新規アカウントで開けます。</p>
+        </div>
+        <button id="btn-close-header-add" type="button" class="btn-icon" aria-label="閉じる">✕</button>
+      </div>
+      <div class="header-add-body">
+        <label class="header-add-field">
+          <span class="header-add-section-head">SNSを選択</span>
+          <select id="header-add-service-select" class="input-field"></select>
+        </label>
+        <div class="header-add-options-section">
+          <div id="header-add-options-label" class="header-add-section-head">開くアカウントを選択</div>
+          <div id="header-add-options" class="header-add-options" role="radiogroup" aria-labelledby="header-add-options-label"></div>
+          <button id="btn-header-add-show-all-archived" type="button" class="header-add-link-btn hidden"></button>
+        </div>
+      </div>
+      <div class="modal-footer modal-footer-between">
+        <button id="btn-header-add-catalog" type="button" class="btn-secondary">カタログ・カスタムURL</button>
+        <div class="header-add-footer-right">
+          <button id="btn-header-add-cancel" type="button" class="btn-secondary">キャンセル</button>
+          <button id="btn-header-add-confirm" type="button" class="btn-primary">選択したアカウントを開く</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- 保存済みログイン呼び出し / 新規アカウント追加 選択モーダル -->
   <div id="archived-pick-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="archived-pick-title">
     <div class="modal-dialog modal-sm">
@@ -751,7 +782,7 @@
     </div>
   </div>
 
-  <!-- アカウント条件フィルタ設定モーダル（フォロー数・フォロワー数・フォロー多め） -->
+  <!-- アカウント条件フィルタ設定モーダル（フォロー数・フォロワー数） -->
   <div id="account-filter-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="af-modal-title">
     <div class="modal-dialog modal-md af-modal-dialog">
       <div class="modal-header">
@@ -768,16 +799,6 @@
           <input id="af-enabled" type="checkbox" class="toggle-check" />
           <span>条件フィルタを有効にする</span>
         </label>
-
-        <div class="af-presets-wrap">
-          <div class="jev-chips-label">クイックプリセット</div>
-          <div class="af-presets-row">
-            <button type="button" class="af-preset-chip" data-af-preset="following-gt">フォロー多めのみ (F &gt; FW)</button>
-            <button type="button" class="af-preset-chip" data-af-preset="min-f-100">フォロー 100人以上</button>
-            <button type="button" class="af-preset-chip" data-af-preset="min-fw-100">フォロワー 100人以上</button>
-            <button type="button" class="af-preset-chip" data-af-preset="min-f-100-gt">F 100以上 &amp; F &gt; FW</button>
-          </div>
-        </div>
 
         <div class="af-range-grid">
           <div class="af-range-card">
@@ -810,11 +831,6 @@
             </div>
           </div>
         </div>
-
-        <label class="form-field checkbox-field af-ratio-row">
-          <input id="af-following-gt-followers" type="checkbox" class="toggle-check" />
-          <span>フォロー数の方が多いユーザーのみ表示（フォロー数 &gt; フォロワー数）</span>
-        </label>
 
         <p class="af-hint">
           ※ 指定した条件はすべて AND（全条件一致）で絞り込まれます。条件を満たすユーザーが揃うまで自動で取得・次ページ読み込みを行い、Jev AI分類フィルタとも併用できます。

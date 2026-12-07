@@ -71,7 +71,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Widget build(BuildContext context) {
     final afSummary = widget.getAccountFilterSummary?.call() ??
         widget.accountFilterSummary ??
-        'フォロー数・フォロワー数・フォロー多めで絞り込み（無料）';
+        'フォロー数・フォロワー数で絞り込み（無料）';
     final jevSummaryText = widget.getJevSummary?.call() ??
         widget.jevSummary ??
         '自由に入力した分類に一致するアカウントのみ表示';

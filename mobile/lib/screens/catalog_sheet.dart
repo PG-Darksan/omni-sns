@@ -1036,6 +1036,23 @@ class _CatalogScreenState extends State<CatalogScreen> {
   }
 }
 
+/// カスタムURL指定が必要なサービス等を追加するための詳細設定ダイアログを開く。
+Future<NewInstanceRequest?> showDetailedAddServiceDialog(
+  BuildContext context, {
+  required CatalogService service,
+  required String suggestedLabel,
+  required bool multiProfileSupported,
+}) {
+  return showDialog<NewInstanceRequest>(
+    context: context,
+    builder: (ctx) => _DetailedAddServiceDialog(
+      service: service,
+      suggestedLabel: suggestedLabel,
+      multiProfileSupported: multiProfileSupported,
+    ),
+  );
+}
+
 class _DetailedAddServiceDialog extends StatefulWidget {
   const _DetailedAddServiceDialog({
     required this.service,

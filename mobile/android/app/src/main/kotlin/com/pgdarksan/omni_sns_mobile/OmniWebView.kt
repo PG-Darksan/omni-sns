@@ -2297,8 +2297,7 @@ class OmniWebViewManager(
     minFollowing: null,
     maxFollowing: null,
     minFollowers: null,
-    maxFollowers: null,
-    followingGreaterThanFollowers: false
+    maxFollowers: null
   };
   var afLastStateKey = '';
   var afActiveContextKey = '';
@@ -2319,8 +2318,7 @@ class OmniWebViewManager(
     return accountFilterConfig.minFollowing !== null ||
       accountFilterConfig.maxFollowing !== null ||
       accountFilterConfig.minFollowers !== null ||
-      accountFilterConfig.maxFollowers !== null ||
-      !!accountFilterConfig.followingGreaterThanFollowers;
+      accountFilterConfig.maxFollowers !== null;
   }
 
   function extractFetchUrl(input) {
@@ -6228,7 +6226,7 @@ class OmniWebViewManager(
     } catch (_) {}
   }
 
-  // ==================== アカウント条件フィルタ（F/FW・フォロー多め絞り込み） ====================
+  // ==================== アカウント条件フィルタ（F/FW絞り込み） ====================
   function postAccountFilterMessage(type, payload) {
     try {
       var shortType = type === 'omnisns:account-filter-get-config'
@@ -6397,8 +6395,8 @@ class OmniWebViewManager(
     if (!isAccountFilterActive()) return 'match';
     if (!handle || handle === selfHandle) return 'match';
     var cfg = accountFilterConfig;
-    var needFollowing = cfg.minFollowing !== null || cfg.maxFollowing !== null || !!cfg.followingGreaterThanFollowers;
-    var needFollowers = cfg.minFollowers !== null || cfg.maxFollowers !== null || !!cfg.followingGreaterThanFollowers;
+    var needFollowing = cfg.minFollowing !== null || cfg.maxFollowing !== null;
+    var needFollowers = cfg.minFollowers !== null || cfg.maxFollowers !== null;
     var hasFollowing = !!(entry && typeof entry.following === 'number');
     var hasFollowers = !!(entry && typeof entry.followers === 'number');
     if ((needFollowing && !hasFollowing) || (needFollowers && !hasFollowers)) {
@@ -6412,7 +6410,6 @@ class OmniWebViewManager(
     if (cfg.maxFollowing !== null && entry.following > cfg.maxFollowing) return 'hide';
     if (cfg.minFollowers !== null && entry.followers < cfg.minFollowers) return 'hide';
     if (cfg.maxFollowers !== null && entry.followers > cfg.maxFollowers) return 'hide';
-    if (cfg.followingGreaterThanFollowers && !(entry.following > entry.followers)) return 'hide';
     return 'match';
   }
 
@@ -6655,8 +6652,7 @@ class OmniWebViewManager(
       minFollowing: minF,
       maxFollowing: maxF,
       minFollowers: minFw,
-      maxFollowers: maxFw,
-      followingGreaterThanFollowers: !!cfg.followingGreaterThanFollowers
+      maxFollowers: maxFw
     };
     afLastStateKey = '';
     afReachedEnd = false;

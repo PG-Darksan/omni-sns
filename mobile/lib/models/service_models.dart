@@ -958,7 +958,7 @@ class ArchivedInstance {
   }
 }
 
-/// アカウント条件フィルタ設定（フォロー数・フォロワー数・フォロー多め絞り込み）。
+/// アカウント条件フィルタ設定（フォロー数・フォロワー数絞り込み）。
 class AccountFilterSettings {
   const AccountFilterSettings({
     this.enabled = false,
@@ -976,14 +976,14 @@ class AccountFilterSettings {
   final int? maxFollowing;
   final int? minFollowers;
   final int? maxFollowers;
+  /// 後方互換用フィールド（色分け表示と重複するためフィルタ条件としては常に無効化）。
   final bool followingGreaterThanFollowers;
 
   bool get hasAnyCondition =>
       minFollowing != null ||
       maxFollowing != null ||
       minFollowers != null ||
-      maxFollowers != null ||
-      followingGreaterThanFollowers;
+      maxFollowers != null;
 
   bool get isActive => enabled && hasAnyCondition;
 
@@ -1002,18 +1002,15 @@ class AccountFilterSettings {
       minFw = maxFw;
       maxFw = t;
     }
-    final hasAny = minF != null ||
-        maxF != null ||
-        minFw != null ||
-        maxFw != null ||
-        followingGreaterThanFollowers;
+    final hasAny =
+        minF != null || maxF != null || minFw != null || maxFw != null;
     return AccountFilterSettings(
       enabled: enabled && hasAny,
       minFollowing: minF,
       maxFollowing: maxF,
       minFollowers: minFw,
       maxFollowers: maxFw,
-      followingGreaterThanFollowers: followingGreaterThanFollowers,
+      followingGreaterThanFollowers: false,
     );
   }
 
@@ -1032,9 +1029,6 @@ class AccountFilterSettings {
       parts.add('FW $minFollowers以上');
     } else if (maxFollowers != null) {
       parts.add('FW $maxFollowers以下');
-    }
-    if (followingGreaterThanFollowers) {
-      parts.add('F>FW');
     }
     return parts.join(' · ');
   }
@@ -1061,8 +1055,7 @@ class AccountFilterSettings {
           clearMinFollowers ? null : (minFollowers ?? this.minFollowers),
       maxFollowers:
           clearMaxFollowers ? null : (maxFollowers ?? this.maxFollowers),
-      followingGreaterThanFollowers:
-          followingGreaterThanFollowers ?? this.followingGreaterThanFollowers,
+      followingGreaterThanFollowers: false,
     );
   }
 
@@ -1074,7 +1067,7 @@ class AccountFilterSettings {
       'maxFollowing': s.maxFollowing,
       'minFollowers': s.minFollowers,
       'maxFollowers': s.maxFollowers,
-      'followingGreaterThanFollowers': s.followingGreaterThanFollowers,
+      'followingGreaterThanFollowers': false,
     };
   }
 
@@ -1086,7 +1079,7 @@ class AccountFilterSettings {
       if (s.maxFollowing != null) 'maxFollowing': s.maxFollowing,
       if (s.minFollowers != null) 'minFollowers': s.minFollowers,
       if (s.maxFollowers != null) 'maxFollowers': s.maxFollowers,
-      'followingGreaterThanFollowers': s.followingGreaterThanFollowers,
+      'followingGreaterThanFollowers': false,
     };
   }
 
@@ -1097,8 +1090,7 @@ class AccountFilterSettings {
       maxFollowing: _clampNonNegInt(json['maxFollowing'], maxBound),
       minFollowers: _clampNonNegInt(json['minFollowers'], maxBound),
       maxFollowers: _clampNonNegInt(json['maxFollowers'], maxBound),
-      followingGreaterThanFollowers:
-          json['followingGreaterThanFollowers'] as bool? ?? false,
+      followingGreaterThanFollowers: false,
     ).sanitized();
   }
 }

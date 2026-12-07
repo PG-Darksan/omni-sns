@@ -3026,121 +3026,32 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     await _persist();
   }
 
-  Future<void> _addAccountForActiveService() async {
-    if (!_multiProfileSupported) return;
-    final active = _activeInstance;
-    final group = _activeGroup;
-    if (active == null || group == null) return;
-
-    final archivedForGroup = _archivedInstances
-        .where((a) => serviceGroupKey(a.instance) == group.key)
-        .toList();
-    if (archivedForGroup.isNotEmpty) {
-      final selected = await showModalBottomSheet<String>(
-        context: context,
-        showDragHandle: true,
-        builder: (ctx) => SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Text(
-                  '「${group.displayName}」にアカウントを追加',
-                  style: const TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  '保存済みのログイン記憶が ${archivedForGroup.length} 件あります。ログイン済みのまま呼び出すか、新規作成できます。',
-                  style: Theme.of(ctx).textTheme.bodySmall,
-                ),
-                const SizedBox(height: 12),
-                ConstrainedBox(
-                  constraints: const BoxConstraints(maxHeight: 240),
-                  child: ListView.separated(
-                    shrinkWrap: true,
-                    itemCount: archivedForGroup.length,
-                    separatorBuilder: (_, _) => const SizedBox(height: 6),
-                    itemBuilder: (_, idx) {
-                      final entry = archivedForGroup[idx];
-                      return ListTile(
-                        dense: true,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(10),
-                          side: BorderSide(
-                            color: Theme.of(ctx)
-                                .dividerColor
-                                .withValues(alpha: 0.4),
-                          ),
-                        ),
-                        title: Text(
-                          _formatArchivedDisplayTitle(entry.instance),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(fontWeight: FontWeight.w600),
-                        ),
-                        trailing: FilledButton(
-                          style: FilledButton.styleFrom(
-                            visualDensity: VisualDensity.compact,
-                          ),
-                          onPressed: () =>
-                              Navigator.of(ctx).pop(entry.instance.instanceId),
-                          child: const Text('呼び出す'),
-                        ),
-                      );
-                    },
-                  ),
-                ),
-                const SizedBox(height: 12),
-                OutlinedButton.icon(
-                  onPressed: () => Navigator.of(ctx).pop('__NEW__'),
-                  icon: const Icon(Icons.add),
-                  label: const Text('新規アカウントを作成'),
-                ),
-              ],
-            ),
-          ),
-        ),
-      );
-      if (selected == null) return;
-      if (selected != '__NEW__') {
-        await _restoreArchivedInstance(selected);
-        return;
-      }
-    }
-
-    final existingLabels = List.generate(
-      group.accounts.length,
-      (idx) => accountDisplayLabel(
-        group.accounts[idx],
-        idx,
-        baseServiceName: group.displayName,
-      ),
-    );
-    final nextLabel = nextDefaultAccountLabel(existingLabels);
-    final catSvc = _catalogServiceFor(active.serviceId);
-
-    final newInstanceId = _generateUniqueInstanceId(active.serviceId);
+  Future<void> _addAndActivateNewInstance({
+    required String serviceId,
+    required String name,
+    required String accountLabel,
+    required String category,
+    required String url,
+    required String colorHex,
+    required String badge,
+  }) async {
+    final newInstanceId = _generateUniqueInstanceId(serviceId);
     final newInstance = ServiceInstance(
       instanceId: newInstanceId,
-      serviceId: active.serviceId,
-      name: group.displayName,
-      accountLabel: nextLabel,
+      serviceId: serviceId,
+      name: name,
+      accountLabel: accountLabel,
       profileName: makeProfileNameForInstance(newInstanceId),
-      category: active.category,
-      url: catSvc?.url ?? active.url,
-      colorHex: active.colorHex,
-      badge: active.badge,
+      category: category,
+      url: url,
+      colorHex: colorHex,
+      badge: badge,
       notificationsEnabled: true,
       order: _instances.length,
     );
 
-    _lastActiveByGroup[serviceGroupKey(newInstance)] = newInstance.instanceId;
     final newGroupKey = serviceGroupKey(newInstance);
+    _lastActiveByGroup[newGroupKey] = newInstance.instanceId;
     final lastSiblingIdx = _instances.lastIndexWhere(
       (i) => serviceGroupKey(i) == newGroupKey,
     );
@@ -3160,7 +3071,90 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _ensureController(newInstance);
     _syncActiveWebViews();
     await _persist();
-    _showSnack('「${group.displayName} / $nextLabel」を追加しました（独立セッション）');
+    final suffix = _multiProfileSupported && accountLabel.isNotEmpty
+        ? ' / $accountLabel'
+        : '';
+    _showSnack('「$name$suffix」を新規で開きました');
+  }
+
+  Future<void> _createNewAccountForHeaderOption(_HeaderServiceOption opt) async {
+    final existingGroup = opt.existingGroup;
+    if (existingGroup != null) {
+      if (!_multiProfileSupported) {
+        _activateInstance(existingGroup.accounts.first);
+        return;
+      }
+      final base = existingGroup.accounts.first;
+      final existingLabels = List.generate(
+        existingGroup.accounts.length,
+        (idx) => accountDisplayLabel(
+          existingGroup.accounts[idx],
+          idx,
+          baseServiceName: existingGroup.displayName,
+        ),
+      );
+      final nextLabel = nextDefaultAccountLabel(existingLabels);
+      final catSvc = opt.catalogService ?? _catalogServiceFor(base.serviceId);
+      final targetUrl = (catSvc != null && !catSvc.requiresCustomUrl)
+          ? catSvc.url
+          : base.url;
+      await _addAndActivateNewInstance(
+        serviceId: base.serviceId,
+        name: existingGroup.displayName,
+        accountLabel: nextLabel,
+        category: base.category,
+        url: targetUrl,
+        colorHex: base.colorHex,
+        badge: base.badge,
+      );
+      return;
+    }
+
+    final catSvc = opt.catalogService;
+    if (catSvc != null) {
+      if (catSvc.requiresCustomUrl) {
+        final req = await showDetailedAddServiceDialog(
+          context,
+          service: catSvc,
+          suggestedLabel: 'メイン',
+          multiProfileSupported: _multiProfileSupported,
+        );
+        if (!mounted || req == null) return;
+        await _addAndActivateNewInstance(
+          serviceId: req.serviceId,
+          name: req.name,
+          accountLabel: req.accountLabel ?? 'メイン',
+          category: req.category,
+          url: req.url,
+          colorHex: req.colorHex,
+          badge: req.badge,
+        );
+        return;
+      }
+      await _addAndActivateNewInstance(
+        serviceId: catSvc.id,
+        name: catSvc.name,
+        accountLabel: 'メイン',
+        category: catSvc.category,
+        url: catSvc.url,
+        colorHex: catSvc.colorHex,
+        badge: catSvc.badge,
+      );
+      return;
+    }
+
+    final tpl = opt.archivedTemplate;
+    if (tpl != null) {
+      await _addAndActivateNewInstance(
+        serviceId: tpl.serviceId,
+        name: opt.displayName,
+        accountLabel: 'メイン',
+        category: tpl.category,
+        url: tpl.url,
+        colorHex: tpl.colorHex,
+        badge: tpl.badge,
+      );
+    }
   }
 
   int _resolveInstanceUnread(
@@ -3391,7 +3385,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               ? 'ON · ${_settings.accountFilter.summaryLabel}'
               : (_settings.accountFilter.hasAnyCondition
                   ? 'OFF · ${_settings.accountFilter.summaryLabel}'
-                  : 'OFF · フォロー数・フォロワー数・フォロー多めで絞り込み（無料）'),
+                  : 'OFF · フォロー数・フォロワー数で絞り込み（無料）'),
           onOpenAccountFilterSettings: () => _showAccountFilterSheet(),
           getJevSummary: () => _jev.isActive
               ? 'ON · 分類「${_jev.category}」· 累計 ${JevService.formatCostCompact(_jev.totalCostUsd)}'
@@ -3661,135 +3655,129 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
   }
 
+  List<_HeaderServiceOption> _buildHeaderServiceOptions(
+    List<ArchivedInstance> archived,
+  ) {
+    final options = <_HeaderServiceOption>[];
+    final seenKeys = <String>{};
+
+    if (archived.isNotEmpty) {
+      options.add(
+        _HeaderServiceOption(
+          key: _HeaderAddAccountSheet.allArchivedServiceKey,
+          serviceId: '',
+          displayName: '全SNSのログイン記憶',
+          badge: '記憶',
+          colorHex: '#F59E0B',
+          archivedCount: archived.length,
+        ),
+      );
+      seenKeys.add(_HeaderAddAccountSheet.allArchivedServiceKey);
+    }
+
+    for (final grp in _serviceGroups) {
+      if (!seenKeys.add(grp.key)) continue;
+      final archCount =
+          archived.where((a) => serviceGroupKey(a.instance) == grp.key).length;
+      options.add(
+        _HeaderServiceOption(
+          key: grp.key,
+          serviceId: grp.serviceId,
+          displayName: grp.displayName,
+          badge: grp.badge,
+          colorHex: grp.colorHex,
+          existingGroup: grp,
+          catalogService: _catalogServiceFor(grp.serviceId),
+          archivedCount: archCount,
+          activeCount: grp.accounts.length,
+        ),
+      );
+    }
+
+    for (final entry in archived) {
+      final inst = entry.instance;
+      final key = serviceGroupKey(inst);
+      if (!seenKeys.add(key)) continue;
+      final catSvc = _catalogServiceFor(inst.serviceId);
+      final archCount =
+          archived.where((a) => serviceGroupKey(a.instance) == key).length;
+      final displayName = catSvc?.name ??
+          inst.name.replaceFirst(RegExp(r'\s*\(\d+\)\s*$'), '').trim();
+      options.add(
+        _HeaderServiceOption(
+          key: key,
+          serviceId: inst.serviceId,
+          displayName: displayName.isEmpty ? inst.name : displayName,
+          badge: catSvc?.badge ?? inst.badge,
+          colorHex: catSvc?.colorHex ?? inst.colorHex,
+          catalogService: catSvc,
+          archivedTemplate: inst,
+          archivedCount: archCount,
+        ),
+      );
+    }
+
+    final orderedCatalog = sortCatalogServices(_catalog, _settings.catalogOrder);
+    for (final svc in orderedCatalog) {
+      if (!seenKeys.add(svc.id)) continue;
+      options.add(
+        _HeaderServiceOption(
+          key: svc.id,
+          serviceId: svc.id,
+          displayName: svc.name,
+          badge: svc.badge,
+          colorHex: svc.colorHex,
+          catalogService: svc,
+        ),
+      );
+    }
+    return options;
+  }
+
   Future<void> _showCrossServiceAddAccountSheet() async {
-    final active = _activeInstance;
     final activeGroup = _activeGroup;
     final archived = List<ArchivedInstance>.from(_archivedInstances);
-    final selected = await showModalBottomSheet<String>(
+    final serviceOptions = _buildHeaderServiceOptions(archived);
+    if (serviceOptions.isEmpty) {
+      await _openCatalog();
+      return;
+    }
+
+    final initialKey = (activeGroup != null &&
+            serviceOptions.any((o) => o.key == activeGroup.key))
+        ? activeGroup.key
+        : serviceOptions.first.key;
+
+    final result = await showModalBottomSheet<_HeaderAddResult>(
       context: context,
       isScrollControlled: true,
       showDragHandle: true,
-      builder: (ctx) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              const Text(
-                'ヘッダーにアカウントを追加',
-                style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
-              ),
-              const SizedBox(height: 6),
-              Text(
-                '別SNSやログイン済みアカウントを追加して、同じヘッダーからワンタップで切り替えられます。',
-                style: Theme.of(ctx).textTheme.bodySmall,
-              ),
-              const SizedBox(height: 12),
-              if (_multiProfileSupported &&
-                  active != null &&
-                  activeGroup != null) ...[
-                FilledButton.tonalIcon(
-                  key: const ValueKey('cross-add-same-service-btn'),
-                  onPressed: () => Navigator.of(ctx).pop('__SAME_SERVICE__'),
-                  icon: const Icon(Icons.person_add_alt_1_rounded, size: 18),
-                  label: Text('「${activeGroup.displayName}」に別アカウントを追加'),
-                ),
-                const SizedBox(height: 8),
-              ],
-              FilledButton.icon(
-                key: const ValueKey('cross-add-catalog-btn'),
-                onPressed: () => Navigator.of(ctx).pop('__CATALOG__'),
-                icon: const Icon(Icons.apps_rounded, size: 18),
-                label: const Text('別SNSを追加（Instagram / Bluesky など）'),
-              ),
-              if (_instances.length >= 2) ...[
-                const SizedBox(height: 8),
-                OutlinedButton.icon(
-                  key: const ValueKey('cross-reorder-accounts-btn'),
-                  onPressed: () => Navigator.of(ctx).pop('__REORDER__'),
-                  icon: const Icon(Icons.swap_horiz_rounded, size: 18),
-                  label: const Text('ヘッダーの並び順を変更'),
-                ),
-              ],
-              if (archived.isNotEmpty) ...[
-                const SizedBox(height: 14),
-                Text(
-                  'ログイン記憶から呼び出す（${archived.length}件）',
-                  style: Theme.of(ctx).textTheme.labelLarge?.copyWith(
-                        fontWeight: FontWeight.bold,
-                      ),
-                ),
-                const SizedBox(height: 6),
-                ConstrainedBox(
-                  constraints: const BoxConstraints(maxHeight: 210),
-                  child: ListView.separated(
-                    shrinkWrap: true,
-                    itemCount: archived.length,
-                    separatorBuilder: (_, _) => const SizedBox(height: 6),
-                    itemBuilder: (_, idx) {
-                      final entry = archived[idx];
-                      final inst = entry.instance;
-                      return ListTile(
-                        dense: true,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(10),
-                          side: BorderSide(
-                            color: Theme.of(ctx)
-                                .dividerColor
-                                .withValues(alpha: 0.4),
-                          ),
-                        ),
-                        leading: Container(
-                          width: 26,
-                          height: 26,
-                          decoration: BoxDecoration(
-                            color: parseHexColor(inst.colorHex),
-                            borderRadius: BorderRadius.circular(7),
-                          ),
-                          alignment: Alignment.center,
-                          child: Text(
-                            inst.badge,
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontSize: 9.5,
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
-                        ),
-                        title: Text(
-                          _formatArchivedDisplayTitle(inst),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(fontWeight: FontWeight.w600),
-                        ),
-                        trailing: FilledButton(
-                          style: FilledButton.styleFrom(
-                            visualDensity: VisualDensity.compact,
-                          ),
-                          onPressed: () =>
-                              Navigator.of(ctx).pop('RESTORE:${inst.instanceId}'),
-                          child: const Text('呼び出す'),
-                        ),
-                      );
-                    },
-                  ),
-                ),
-              ],
-            ],
-          ),
-        ),
+      builder: (ctx) => _HeaderAddAccountSheet(
+        serviceOptions: serviceOptions,
+        archived: archived,
+        initialServiceKey: initialKey,
+        multiProfileSupported: _multiProfileSupported,
+        canReorder: _instances.length >= 2,
+        formatArchivedTitle: _formatArchivedDisplayTitle,
       ),
     );
-    if (!mounted || selected == null) return;
-    if (selected == '__SAME_SERVICE__') {
-      await _addAccountForActiveService();
-    } else if (selected == '__CATALOG__') {
+    if (!mounted || result == null) return;
+    if (result.restoreInstanceId != null) {
+      await _restoreArchivedInstance(result.restoreInstanceId!);
+    } else if (result.createNewOption != null) {
+      await _createNewAccountForHeaderOption(result.createNewOption!);
+    } else if (result.openExistingInstanceId != null) {
+      final existing = _instances.cast<ServiceInstance?>().firstWhere(
+            (i) => i?.instanceId == result.openExistingInstanceId,
+            orElse: () => null,
+          );
+      if (existing != null) {
+        _activateInstance(existing);
+      }
+    } else if (result.openCatalog) {
       await _openCatalog();
-    } else if (selected == '__REORDER__') {
+    } else if (result.openReorder) {
       await _showAccountReorderSheet();
-    } else if (selected.startsWith('RESTORE:')) {
-      await _restoreArchivedInstance(selected.substring('RESTORE:'.length));
     }
   }
 
@@ -5884,9 +5872,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                           InkWell(
                             key: const ValueKey('header-add-account-button'),
                             borderRadius: BorderRadius.circular(99),
-                            onTap: allScope
-                                ? _showCrossServiceAddAccountSheet
-                                : _addAccountForActiveService,
+                            onTap: _showCrossServiceAddAccountSheet,
                             child: Container(
                               padding:
                                   const EdgeInsets.symmetric(horizontal: 10),
@@ -6608,7 +6594,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                           ),
                         ),
                         Text(
-                          'Android · v1.8.11',
+                          'Android · v1.8.12',
                           style: TextStyle(fontSize: 11, color: Colors.grey),
                         ),
                       ],
@@ -8764,7 +8750,6 @@ class _AccountFilterSheet extends StatefulWidget {
 
 class _AccountFilterSheetState extends State<_AccountFilterSheet> {
   late bool _enabled;
-  late bool _followingGtFollowers;
   late final TextEditingController _minFollowingCtrl;
   late final TextEditingController _maxFollowingCtrl;
   late final TextEditingController _minFollowersCtrl;
@@ -8775,7 +8760,6 @@ class _AccountFilterSheetState extends State<_AccountFilterSheet> {
     super.initState();
     final af = widget.initial;
     _enabled = af.hasAnyCondition ? af.enabled : true;
-    _followingGtFollowers = af.followingGreaterThanFollowers;
     _minFollowingCtrl =
         TextEditingController(text: af.minFollowing?.toString() ?? '');
     _maxFollowingCtrl =
@@ -8805,23 +8789,6 @@ class _AccountFilterSheetState extends State<_AccountFilterSheet> {
         : n;
   }
 
-  void _applyPreset({
-    int? minFollowing,
-    int? maxFollowing,
-    int? minFollowers,
-    int? maxFollowers,
-    bool followingGt = false,
-  }) {
-    setState(() {
-      _enabled = true;
-      _minFollowingCtrl.text = minFollowing?.toString() ?? '';
-      _maxFollowingCtrl.text = maxFollowing?.toString() ?? '';
-      _minFollowersCtrl.text = minFollowers?.toString() ?? '';
-      _maxFollowersCtrl.text = maxFollowers?.toString() ?? '';
-      _followingGtFollowers = followingGt;
-    });
-  }
-
   void _save() {
     final minF = _parseCount(_minFollowingCtrl.text);
     final maxF = _parseCount(_maxFollowingCtrl.text);
@@ -8833,7 +8800,6 @@ class _AccountFilterSheetState extends State<_AccountFilterSheet> {
       maxFollowing: maxF,
       minFollowers: minFw,
       maxFollowers: maxFw,
-      followingGreaterThanFollowers: _followingGtFollowers,
     ).sanitized();
     Navigator.of(context).pop(next);
   }
@@ -8876,30 +8842,7 @@ class _AccountFilterSheetState extends State<_AccountFilterSheet> {
               value: _enabled,
               onChanged: (v) => setState(() => _enabled = v),
             ),
-            Wrap(
-              spacing: 6,
-              runSpacing: 6,
-              children: [
-                ActionChip(
-                  label: const Text('フォロー多め (F>FW)'),
-                  onPressed: () => _applyPreset(followingGt: true),
-                ),
-                ActionChip(
-                  label: const Text('F 100以上'),
-                  onPressed: () => _applyPreset(minFollowing: 100),
-                ),
-                ActionChip(
-                  label: const Text('FW 100以上'),
-                  onPressed: () => _applyPreset(minFollowers: 100),
-                ),
-                ActionChip(
-                  label: const Text('F 100以上 & F>FW'),
-                  onPressed: () =>
-                      _applyPreset(minFollowing: 100, followingGt: true),
-                ),
-              ],
-            ),
-            const SizedBox(height: 12),
+            const SizedBox(height: 6),
             Text(
               'フォロー数（Following）',
               style: Theme.of(context)
@@ -8989,17 +8932,7 @@ class _AccountFilterSheetState extends State<_AccountFilterSheet> {
                 ),
               ],
             ),
-            const SizedBox(height: 6),
-            CheckboxListTile(
-              key: const ValueKey('af-sheet-following-gt'),
-              contentPadding: EdgeInsets.zero,
-              title: const Text('フォロー数の方が多いユーザーのみ表示'),
-              subtitle: const Text('フォロー数 > フォロワー数'),
-              value: _followingGtFollowers,
-              onChanged: (v) =>
-                  setState(() => _followingGtFollowers = v ?? false),
-            ),
-            const SizedBox(height: 12),
+            const SizedBox(height: 14),
             Row(
               children: [
                 TextButton(
@@ -9021,6 +8954,584 @@ class _AccountFilterSheetState extends State<_AccountFilterSheet> {
               ],
             ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+class _HeaderServiceOption {
+  const _HeaderServiceOption({
+    required this.key,
+    required this.serviceId,
+    required this.displayName,
+    required this.badge,
+    required this.colorHex,
+    this.existingGroup,
+    this.catalogService,
+    this.archivedTemplate,
+    this.archivedCount = 0,
+    this.activeCount = 0,
+  });
+
+  final String key;
+  final String serviceId;
+  final String displayName;
+  final String badge;
+  final String colorHex;
+  final _ServiceGroup? existingGroup;
+  final CatalogService? catalogService;
+  final ServiceInstance? archivedTemplate;
+  final int archivedCount;
+  final int activeCount;
+}
+
+class _HeaderAddResult {
+  const _HeaderAddResult._({
+    this.restoreInstanceId,
+    this.createNewOption,
+    this.openExistingInstanceId,
+    this.openCatalog = false,
+    this.openReorder = false,
+  });
+
+  const _HeaderAddResult.restore(String instanceId)
+      : this._(restoreInstanceId: instanceId);
+  const _HeaderAddResult.createNew(_HeaderServiceOption opt)
+      : this._(createNewOption: opt);
+  const _HeaderAddResult.openExisting(String instanceId)
+      : this._(openExistingInstanceId: instanceId);
+  const _HeaderAddResult.catalog() : this._(openCatalog: true);
+  const _HeaderAddResult.reorder() : this._(openReorder: true);
+
+  final String? restoreInstanceId;
+  final _HeaderServiceOption? createNewOption;
+  final String? openExistingInstanceId;
+  final bool openCatalog;
+  final bool openReorder;
+}
+
+class _HeaderAddAccountSheet extends StatefulWidget {
+  const _HeaderAddAccountSheet({
+    required this.serviceOptions,
+    required this.archived,
+    required this.initialServiceKey,
+    required this.multiProfileSupported,
+    required this.canReorder,
+    required this.formatArchivedTitle,
+  });
+
+  static const String allArchivedServiceKey = '__ALL_ARCHIVED__';
+  static const String newAccountTarget = '__NEW__';
+  static const String openExistingTarget = '__OPEN_EXISTING__';
+
+  final List<_HeaderServiceOption> serviceOptions;
+  final List<ArchivedInstance> archived;
+  final String initialServiceKey;
+  final bool multiProfileSupported;
+  final bool canReorder;
+  final String Function(ServiceInstance) formatArchivedTitle;
+
+  @override
+  State<_HeaderAddAccountSheet> createState() => _HeaderAddAccountSheetState();
+}
+
+class _HeaderAddAccountSheetState extends State<_HeaderAddAccountSheet> {
+  late String _selectedServiceKey;
+  late String _selectedTarget;
+
+  @override
+  void initState() {
+    super.initState();
+    _selectedServiceKey = widget.initialServiceKey;
+    _selectedTarget = _defaultTargetFor(_selectedServiceKey);
+  }
+
+  _HeaderServiceOption get _selectedOption {
+    return widget.serviceOptions.firstWhere(
+      (o) => o.key == _selectedServiceKey,
+      orElse: () => widget.serviceOptions.first,
+    );
+  }
+
+  List<ArchivedInstance> _archivedFor(String serviceKey) {
+    if (serviceKey == _HeaderAddAccountSheet.allArchivedServiceKey) {
+      return widget.archived;
+    }
+    return widget.archived
+        .where((a) => serviceGroupKey(a.instance) == serviceKey)
+        .toList();
+  }
+
+  bool _canCreateNewFor(_HeaderServiceOption opt) {
+    if (opt.key == _HeaderAddAccountSheet.allArchivedServiceKey) return false;
+    if (!widget.multiProfileSupported && opt.existingGroup != null) {
+      return false;
+    }
+    return true;
+  }
+
+  String _nextNewAccountLabel(_HeaderServiceOption opt) {
+    final grp = opt.existingGroup;
+    if (grp == null) return 'メイン';
+    final labels = List.generate(
+      grp.accounts.length,
+      (idx) => accountDisplayLabel(
+        grp.accounts[idx],
+        idx,
+        baseServiceName: grp.displayName,
+      ),
+    );
+    return nextDefaultAccountLabel(labels);
+  }
+
+  String _defaultTargetFor(String serviceKey) {
+    final matching = _archivedFor(serviceKey);
+    if (matching.isNotEmpty) {
+      return 'RESTORE:${matching.first.instance.instanceId}';
+    }
+    final opt = widget.serviceOptions.firstWhere(
+      (o) => o.key == serviceKey,
+      orElse: () => widget.serviceOptions.first,
+    );
+    if (_canCreateNewFor(opt)) {
+      return _HeaderAddAccountSheet.newAccountTarget;
+    }
+    if (opt.existingGroup != null) {
+      return _HeaderAddAccountSheet.openExistingTarget;
+    }
+    return '';
+  }
+
+  String _formatArchivedAt(int unixSecs) {
+    if (unixSecs <= 0) return '';
+    final dt = DateTime.fromMillisecondsSinceEpoch(unixSecs * 1000).toLocal();
+    final y = dt.year.toString().padLeft(4, '0');
+    final m = dt.month.toString().padLeft(2, '0');
+    final d = dt.day.toString().padLeft(2, '0');
+    final hh = dt.hour.toString().padLeft(2, '0');
+    final mm = dt.minute.toString().padLeft(2, '0');
+    return '$y/$m/$d $hh:$mm';
+  }
+
+  String _serviceDropdownMeta(_HeaderServiceOption opt) {
+    if (opt.key == _HeaderAddAccountSheet.allArchivedServiceKey) {
+      return '${opt.archivedCount}件';
+    }
+    final tags = <String>[];
+    if (opt.activeCount > 0) {
+      tags.add(opt.activeCount >= 2 ? '${opt.activeCount}垢' : '使用中');
+    }
+    if (opt.archivedCount > 0) {
+      tags.add('記憶${opt.archivedCount}');
+    }
+    return tags.join(' · ');
+  }
+
+  void _selectService(String nextKey) {
+    setState(() {
+      _selectedServiceKey = nextKey;
+      _selectedTarget = _defaultTargetFor(nextKey);
+    });
+  }
+
+  void _confirmSelection() {
+    if (_selectedTarget.startsWith('RESTORE:')) {
+      Navigator.of(context).pop(
+        _HeaderAddResult.restore(_selectedTarget.substring('RESTORE:'.length)),
+      );
+      return;
+    }
+    final opt = _selectedOption;
+    if (_selectedTarget == _HeaderAddAccountSheet.newAccountTarget &&
+        _canCreateNewFor(opt)) {
+      Navigator.of(context).pop(_HeaderAddResult.createNew(opt));
+      return;
+    }
+    if (_selectedTarget == _HeaderAddAccountSheet.openExistingTarget &&
+        opt.existingGroup != null) {
+      Navigator.of(context).pop(
+        _HeaderAddResult.openExisting(opt.existingGroup!.accounts.first.instanceId),
+      );
+    }
+  }
+
+  Widget _buildOptionTile({
+    required Key tileKey,
+    required bool selected,
+    required VoidCallback onTap,
+    required Widget leading,
+    required String title,
+    required String subtitle,
+  }) {
+    final scheme = Theme.of(context).colorScheme;
+    return InkWell(
+      key: tileKey,
+      borderRadius: BorderRadius.circular(10),
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+        decoration: BoxDecoration(
+          color: selected
+              ? scheme.primaryContainer.withValues(alpha: 0.45)
+              : scheme.surfaceContainerLowest,
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(
+            color: selected
+                ? scheme.primary
+                : Theme.of(context).dividerColor.withValues(alpha: 0.45),
+            width: selected ? 1.5 : 1,
+          ),
+        ),
+        child: Row(
+          children: [
+            Icon(
+              selected
+                  ? Icons.radio_button_checked_rounded
+                  : Icons.radio_button_off_rounded,
+              size: 18,
+              color: selected ? scheme.primary : scheme.onSurfaceVariant,
+            ),
+            const SizedBox(width: 8),
+            leading,
+            const SizedBox(width: 9),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: selected ? FontWeight.bold : FontWeight.w600,
+                    ),
+                  ),
+                  if (subtitle.isNotEmpty) ...[
+                    const SizedBox(height: 1.5),
+                    Text(
+                      subtitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                            fontSize: 11,
+                            color: scheme.onSurfaceVariant,
+                          ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final opt = _selectedOption;
+    final isAllArchived =
+        opt.key == _HeaderAddAccountSheet.allArchivedServiceKey;
+    final matchingArchived = _archivedFor(opt.key);
+    final canCreateNew = _canCreateNewFor(opt);
+    final showOpenExisting = !isAllArchived &&
+        !canCreateNew &&
+        opt.existingGroup != null;
+    final nextLabel = canCreateNew ? _nextNewAccountLabel(opt) : '';
+    final canSubmit = _selectedTarget.isNotEmpty;
+
+    final String confirmLabel;
+    final IconData confirmIcon;
+    if (_selectedTarget.startsWith('RESTORE:')) {
+      confirmLabel = '選択したアカウントを呼び出す';
+      confirmIcon = Icons.login_rounded;
+    } else if (_selectedTarget == _HeaderAddAccountSheet.newAccountTarget) {
+      confirmLabel = '「${opt.displayName}」を新規で開く';
+      confirmIcon = Icons.add_rounded;
+    } else {
+      confirmLabel = '「${opt.displayName}」を開く';
+      confirmIcon = Icons.open_in_new_rounded;
+    }
+
+    final hasOtherArchived =
+        !isAllArchived &&
+        widget.archived.isNotEmpty &&
+        matchingArchived.length < widget.archived.length;
+
+    final choiceWidgets = <Widget>[
+      for (final entry in matchingArchived)
+        _buildOptionTile(
+          tileKey: ValueKey(
+            'header-add-option-archived-${entry.instance.instanceId}',
+          ),
+          selected: _selectedTarget == 'RESTORE:${entry.instance.instanceId}',
+          onTap: () => setState(
+            () => _selectedTarget = 'RESTORE:${entry.instance.instanceId}',
+          ),
+          leading: Container(
+            width: 26,
+            height: 26,
+            decoration: BoxDecoration(
+              color: parseHexColor(entry.instance.colorHex),
+              borderRadius: BorderRadius.circular(7),
+            ),
+            alignment: Alignment.center,
+            child: Text(
+              entry.instance.badge,
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 9.5,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+          ),
+          title: widget.formatArchivedTitle(entry.instance),
+          subtitle: _formatArchivedAt(entry.archivedAt).isNotEmpty
+              ? 'ログイン記憶 · 保存: ${_formatArchivedAt(entry.archivedAt)}'
+              : 'ログイン記憶 · ${entry.instance.url}',
+        ),
+      if (canCreateNew)
+        _buildOptionTile(
+          tileKey: const ValueKey('header-add-option-new'),
+          selected: _selectedTarget == _HeaderAddAccountSheet.newAccountTarget,
+          onTap: () => setState(
+            () => _selectedTarget = _HeaderAddAccountSheet.newAccountTarget,
+          ),
+          leading: Container(
+            width: 26,
+            height: 26,
+            decoration: BoxDecoration(
+              color: scheme.primary.withValues(alpha: 0.16),
+              borderRadius: BorderRadius.circular(7),
+            ),
+            alignment: Alignment.center,
+            child: Icon(Icons.add_rounded, size: 17, color: scheme.primary),
+          ),
+          title: '新規アカウントで開く',
+          subtitle: (opt.catalogService?.requiresCustomUrl == true &&
+                  opt.existingGroup == null)
+              ? '「${opt.displayName}」のURLを設定して新しく開く'
+              : '「${opt.displayName} / $nextLabel」を独立セッションで新規作成',
+        ),
+      if (showOpenExisting)
+        _buildOptionTile(
+          tileKey: const ValueKey('header-add-option-existing'),
+          selected:
+              _selectedTarget == _HeaderAddAccountSheet.openExistingTarget,
+          onTap: () => setState(
+            () =>
+                _selectedTarget = _HeaderAddAccountSheet.openExistingTarget,
+          ),
+          leading: Container(
+            width: 26,
+            height: 26,
+            decoration: BoxDecoration(
+              color: parseHexColor(opt.colorHex),
+              borderRadius: BorderRadius.circular(7),
+            ),
+            alignment: Alignment.center,
+            child: Text(
+              opt.badge,
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 9.5,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+          ),
+          title: '既存の「${opt.displayName}」を開く',
+          subtitle: 'この端末では同一SNSの複数セッション分離に非対応のため既存タブへ切替',
+        ),
+    ];
+
+    return SafeArea(
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.of(context).size.height * 0.84,
+        ),
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const Text(
+                'ヘッダーにアカウントを追加',
+                style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                'SNSと開くアカウントを選択肢から選ぶか、新規アカウントで開けます。',
+                style: Theme.of(context)
+                    .textTheme
+                    .bodySmall
+                    ?.copyWith(color: scheme.onSurfaceVariant),
+              ),
+              const SizedBox(height: 12),
+              Text(
+                'SNSを選択',
+                style: Theme.of(context)
+                    .textTheme
+                    .labelLarge
+                    ?.copyWith(fontWeight: FontWeight.bold),
+              ),
+              const SizedBox(height: 6),
+              InputDecorator(
+                decoration: const InputDecoration(
+                  isDense: true,
+                  contentPadding:
+                      EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                  border: OutlineInputBorder(),
+                ),
+                child: DropdownButtonHideUnderline(
+                  child: DropdownButton<String>(
+                    key: const ValueKey('header-add-service-select'),
+                    value: opt.key,
+                    isExpanded: true,
+                    items: [
+                      for (final item in widget.serviceOptions)
+                        DropdownMenuItem<String>(
+                          value: item.key,
+                          child: Row(
+                            children: [
+                              Container(
+                                width: 22,
+                                height: 22,
+                                decoration: BoxDecoration(
+                                  color: parseHexColor(item.colorHex),
+                                  borderRadius: BorderRadius.circular(6),
+                                ),
+                                alignment: Alignment.center,
+                                child: Text(
+                                  item.badge,
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 8.5,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  item.displayName,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(fontSize: 13.5),
+                                ),
+                              ),
+                              if (_serviceDropdownMeta(item).isNotEmpty) ...[
+                                const SizedBox(width: 6),
+                                Text(
+                                  _serviceDropdownMeta(item),
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    color: scheme.onSurfaceVariant,
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                    ],
+                    onChanged: (v) {
+                      if (v != null) _selectService(v);
+                    },
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+              Text(
+                isAllArchived
+                    ? '呼び出すアカウントを選択（${matchingArchived.length}件）'
+                    : '開くアカウントを選択',
+                style: Theme.of(context)
+                    .textTheme
+                    .labelLarge
+                    ?.copyWith(fontWeight: FontWeight.bold),
+              ),
+              const SizedBox(height: 6),
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 240),
+                child: ListView.separated(
+                  shrinkWrap: true,
+                  itemCount: choiceWidgets.length,
+                  separatorBuilder: (_, _) => const SizedBox(height: 6),
+                  itemBuilder: (_, idx) => choiceWidgets[idx],
+                ),
+              ),
+              if (hasOtherArchived) ...[
+                const SizedBox(height: 6),
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: TextButton.icon(
+                    key: const ValueKey('header-add-show-all-archived-btn'),
+                    style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(horizontal: 6),
+                    ),
+                    onPressed: () => _selectService(
+                      _HeaderAddAccountSheet.allArchivedServiceKey,
+                    ),
+                    icon: const Icon(Icons.history_rounded, size: 16),
+                    label: Text(
+                      '全SNSのログイン記憶（${widget.archived.length}件）から選ぶ',
+                      style: const TextStyle(fontSize: 12),
+                    ),
+                  ),
+                ),
+              ],
+              const SizedBox(height: 12),
+              FilledButton.icon(
+                key: const ValueKey('header-add-confirm-btn'),
+                onPressed: canSubmit ? _confirmSelection : null,
+                icon: Icon(confirmIcon, size: 18),
+                label: Text(
+                  confirmLabel,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      key: const ValueKey('cross-add-catalog-btn'),
+                      onPressed: () => Navigator.of(context)
+                          .pop(const _HeaderAddResult.catalog()),
+                      icon: const Icon(Icons.apps_rounded, size: 16),
+                      label: const Text(
+                        'カタログ・カスタムURL',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 12),
+                      ),
+                    ),
+                  ),
+                  if (widget.canReorder) ...[
+                    const SizedBox(width: 8),
+                    OutlinedButton.icon(
+                      key: const ValueKey('cross-reorder-accounts-btn'),
+                      onPressed: () => Navigator.of(context)
+                          .pop(const _HeaderAddResult.reorder()),
+                      icon: const Icon(Icons.swap_horiz_rounded, size: 16),
+                      label: const Text(
+                        '並び替え',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 12),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ],
+          ),
         ),
       ),
     );

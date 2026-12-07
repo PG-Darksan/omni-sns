@@ -3194,15 +3194,17 @@ mod tests {
         let initial = store.get_settings().account_filter;
         assert!(!initial.is_active());
 
-        // 条件が空のまま enabled=true にしても is_active() は false
+        // 条件が空（または廃止済みの following_greater_than_followers のみ）のまま enabled=true にしても is_active() は false
         let empty_enabled = AccountFilterSettings {
             enabled: true,
+            following_greater_than_followers: true,
             ..Default::default()
         }
         .sanitized();
         assert!(!empty_enabled.is_active());
+        assert!(!empty_enabled.following_greater_than_followers);
 
-        // 逆転した min/max は自動スワップされ、永続化後も復元される
+        // 逆転した min/max は自動スワップされ、永続化後も復元される（following_greater_than_followers は無効化）
         store.update_settings(UpdateSettingsPatch {
             account_filter: Some(AccountFilterSettings {
                 enabled: true,
@@ -3219,7 +3221,7 @@ mod tests {
         assert_eq!(saved.min_following, Some(100));
         assert_eq!(saved.max_following, Some(500));
         assert_eq!(saved.min_followers, Some(50));
-        assert!(saved.following_greater_than_followers);
+        assert!(!saved.following_greater_than_followers);
 
         let js_payload = saved.to_js_payload();
         assert_eq!(js_payload["enabled"], serde_json::json!(true));
@@ -3228,7 +3230,7 @@ mod tests {
         assert_eq!(js_payload["minFollowers"], serde_json::json!(50));
         assert_eq!(
             js_payload["followingGreaterThanFollowers"],
-            serde_json::json!(true)
+            serde_json::json!(false)
         );
 
         let reloaded = ConfigStore::new(config_path);

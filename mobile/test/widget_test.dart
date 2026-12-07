@@ -1521,9 +1521,13 @@ void main() {
   });
 
   test('AccountFilterSettings sanitizes bounds, formats summary, and roundtrips inside AppSettings', () {
-    const emptyEnabled = AccountFilterSettings(enabled: true);
+    final emptyEnabled = const AccountFilterSettings(
+      enabled: true,
+      followingGreaterThanFollowers: true,
+    ).sanitized();
     expect(emptyEnabled.hasAnyCondition, isFalse);
     expect(emptyEnabled.isActive, isFalse);
+    expect(emptyEnabled.followingGreaterThanFollowers, isFalse);
 
     final swapped = const AccountFilterSettings(
       enabled: true,
@@ -1536,14 +1540,15 @@ void main() {
     expect(swapped.minFollowing, 100);
     expect(swapped.maxFollowing, 500);
     expect(swapped.minFollowers, 50);
-    expect(swapped.summaryLabel, 'F 100〜500 · FW 50以上 · F>FW');
+    expect(swapped.followingGreaterThanFollowers, isFalse);
+    expect(swapped.summaryLabel, 'F 100〜500 · FW 50以上');
 
     final jsCfg = swapped.toJsConfig();
     expect(jsCfg['enabled'], isTrue);
     expect(jsCfg['minFollowing'], 100);
     expect(jsCfg['maxFollowing'], 500);
     expect(jsCfg['minFollowers'], 50);
-    expect(jsCfg['followingGreaterThanFollowers'], isTrue);
+    expect(jsCfg['followingGreaterThanFollowers'], isFalse);
 
     final appSettings = AppSettings(accountFilter: swapped);
     final restored = AppSettings.fromJson(appSettings.toJson());
@@ -1551,7 +1556,18 @@ void main() {
     expect(restored.accountFilter.minFollowing, 100);
     expect(restored.accountFilter.maxFollowing, 500);
     expect(restored.accountFilter.minFollowers, 50);
-    expect(restored.accountFilter.followingGreaterThanFollowers, isTrue);
+    expect(restored.accountFilter.followingGreaterThanFollowers, isFalse);
+
+    // 旧設定 JSON（followingGreaterThanFollowers: true のみ）は安全に無効化される
+    final legacyGtOnly = AppSettings.fromJson(const {
+      'isDarkMode': true,
+      'accountFilter': {
+        'enabled': true,
+        'followingGreaterThanFollowers': true,
+      },
+    });
+    expect(legacyGtOnly.accountFilter.isActive, isFalse);
+    expect(legacyGtOnly.accountFilter.followingGreaterThanFollowers, isFalse);
 
     // 旧設定 JSON（accountFilter キー無し）からの後方互換読み込み
     final legacy = AppSettings.fromJson(const {'isDarkMode': true});
@@ -1640,11 +1656,21 @@ void main() {
     await tester.pump(const Duration(milliseconds: 250));
 
     expect(find.byKey(const ValueKey('af-sheet-min-following')), findsOneWidget);
+    // 削除済みのクイックプリセット・フォロー多めチェックボックスが表示されないこと
+    expect(find.text('フォロー多め (F>FW)'), findsNothing);
+    expect(find.text('F 100以上'), findsNothing);
+    expect(find.text('FW 100以上'), findsNothing);
+    expect(find.text('F 100以上 & F>FW'), findsNothing);
+    expect(find.byKey(const ValueKey('af-sheet-following-gt')), findsNothing);
+
     await tester.enterText(
       find.byKey(const ValueKey('af-sheet-min-following')),
       '100',
     );
-    await tester.tap(find.byKey(const ValueKey('af-sheet-following-gt')));
+    await tester.enterText(
+      find.byKey(const ValueKey('af-sheet-min-followers')),
+      '50',
+    );
     await tester.pump();
     await tester.tap(find.byKey(const ValueKey('af-sheet-save')));
     await tester.pump();
@@ -1654,7 +1680,7 @@ void main() {
     expect(
       find.descendant(
         of: find.byKey(const ValueKey('account-filter-status-bar')),
-        matching: find.textContaining('F 100以上 · F>FW'),
+        matching: find.textContaining('F 100以上 · FW 50以上'),
       ),
       findsOneWidget,
     );
@@ -3207,6 +3233,175 @@ void main() {
       find.descendant(of: followCountdown, matching: find.textContaining('全リセット 2')),
       findsOneWidget,
     );
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
+  });
+
+  testWidgets('HomeScreen header add-account sheet lets user choose SNS, restore any archived login, or open a new account', (tester) async {
+    SharedPreferences.setMockInitialValues({
+      'omnisns_instances_v1': jsonEncode([
+        {
+          'instanceId': 'ig-main',
+          'serviceId': 'instagram',
+          'name': 'Instagram',
+          'accountLabel': 'メイン',
+          'detectedHandle': 'insta_main',
+          'profileName': 'omnisns_ig-main',
+          'category': 'major-sns',
+          'url': 'https://www.instagram.com/direct/inbox/',
+          'colorHex': '#E1306C',
+          'badge': 'IG',
+          'notificationsEnabled': true,
+          'order': 0,
+        },
+        {
+          'instanceId': 'bsky-main',
+          'serviceId': 'bluesky',
+          'name': 'Bluesky',
+          'accountLabel': 'メイン',
+          'detectedHandle': 'bsky_main',
+          'profileName': 'omnisns_bsky-main',
+          'category': 'major-sns',
+          'url': 'https://bsky.app/messages',
+          'colorHex': '#0085FF',
+          'badge': 'BS',
+          'notificationsEnabled': true,
+          'order': 1,
+        },
+      ]),
+      'omnisns_archived_instances_v1': jsonEncode([
+        {
+          'archivedAt': 1765000000,
+          'instance': {
+            'instanceId': 'ig-arch-1',
+            'serviceId': 'instagram',
+            'name': 'Instagram',
+            'accountLabel': 'インスタ保存垢',
+            'detectedHandle': 'ig_saved',
+            'profileName': 'omnisns_ig-arch-1',
+            'category': 'major-sns',
+            'url': 'https://www.instagram.com/direct/inbox/',
+            'colorHex': '#E1306C',
+            'badge': 'IG',
+            'notificationsEnabled': true,
+            'order': 0,
+          },
+        },
+        {
+          'archivedAt': 1765000100,
+          'instance': {
+            'instanceId': 'bsky-arch-1',
+            'serviceId': 'bluesky',
+            'name': 'Bluesky',
+            'accountLabel': 'ブルスカ保存垢',
+            'detectedHandle': 'bsky_saved',
+            'profileName': 'omnisns_bsky-arch-1',
+            'category': 'major-sns',
+            'url': 'https://bsky.app/messages',
+            'colorHex': '#0085FF',
+            'badge': 'BS',
+            'notificationsEnabled': true,
+            'order': 1,
+          },
+        },
+      ]),
+      'omnisns_settings_v1': jsonEncode({
+        'isDarkMode': true,
+        'activeInstanceId': 'ig-main',
+        'headerAccountScope': 'all',
+      }),
+    });
+    const mgrChannel = MethodChannel('com.pgdarksan.omnisns/webview_manager');
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(mgrChannel, (call) async {
+      if (call.method == 'isMultiProfileSupported') return true;
+      return true;
+    });
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(SystemChannels.platform_views, (call) async => null);
+    addTearDown(() {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(mgrChannel, null);
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(SystemChannels.platform_views, null);
+    });
+
+    tester.view.physicalSize = const Size(760, 860);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final store = AppStore();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: HomeScreen(store: store, onThemeChanged: (_) {}),
+      ),
+    );
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 100)));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+
+    // 1. ヘッダーの「＋ 追加」を開く
+    await tester.tap(find.byKey(const ValueKey('header-add-account-button')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 250));
+
+    expect(find.text('ヘッダーにアカウントを追加'), findsOneWidget);
+    expect(find.byKey(const ValueKey('header-add-service-select')), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('header-add-option-archived-ig-arch-1')),
+      findsOneWidget,
+    );
+    expect(find.byKey(const ValueKey('header-add-option-new')), findsOneWidget);
+
+    // 2. 全SNSのログイン記憶に切り替えて Bluesky の保存済みアカウントを呼び出す
+    await tester.tap(find.byKey(const ValueKey('header-add-show-all-archived-btn')));
+    await tester.pump();
+    expect(
+      find.byKey(const ValueKey('header-add-option-archived-bsky-arch-1')),
+      findsOneWidget,
+    );
+    await tester.tap(
+      find.byKey(const ValueKey('header-add-option-archived-bsky-arch-1')),
+    );
+    await tester.pump();
+    await tester.tap(find.byKey(const ValueKey('header-add-confirm-btn')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 250));
+
+    expect(
+      find.byKey(const ValueKey('header-account-pill-bsky-arch-1')),
+      findsOneWidget,
+    );
+
+    // 3. もう一度開き、SNS選択から Instagram を選んで「新規アカウントで開く」を実行
+    await tester.tap(find.byKey(const ValueKey('header-add-account-button')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 250));
+
+    await tester.tap(find.byKey(const ValueKey('header-add-service-select')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.tap(find.text('Instagram').last);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+
+    await tester.tap(find.byKey(const ValueKey('header-add-option-new')));
+    await tester.pump();
+    expect(find.text('「Instagram」を新規で開く'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('header-add-confirm-btn')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 250));
+
+    final savedAfterNew = await tester.runAsync(() async {
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+      final catalog = await store.loadCatalog();
+      return store.loadState(catalog.services);
+    });
+    final igInstances = savedAfterNew!.$2
+        .where((i) => i.serviceId == 'instagram')
+        .toList();
+    expect(igInstances.length, 2);
 
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump();

@@ -130,6 +130,7 @@ function isAnyModalOpen(): boolean {
     !el('follow-modal').classList.contains('hidden') ||
     !el('account-filter-modal').classList.contains('hidden') ||
     !el('jev-modal').classList.contains('hidden') ||
+    !el('header-add-modal').classList.contains('hidden') ||
     !el('archived-pick-modal').classList.contains('hidden') ||
     !el('confirm-modal').classList.contains('hidden')
   );
@@ -614,7 +615,7 @@ function renderAccountBar(): void {
   }
 
   addBtn.disabled = false;
-  addBtn.title = `「${group.displayName}」に独立セッションの別アカウントを追加`;
+  addBtn.title = 'ヘッダーにアカウントを追加（SNS・ログイン記憶を選択または新規作成）';
 
   if (allGroups.length >= 2) {
     scopeBtn.classList.remove('hidden');
@@ -983,49 +984,426 @@ async function openArchivedPickModal(
   await syncOverlayToMain();
 }
 
-async function createNewAccountForActiveService(): Promise<void> {
-  const active = getActiveInstance();
-  const group = getActiveGroup();
-  if (!active || !group) return;
+const HEADER_ADD_ALL_ARCHIVED_KEY = '__ALL_ARCHIVED__';
+const HEADER_ADD_NEW_TARGET = '__NEW__';
 
-  const catalogSvc = active.serviceId !== 'custom' ? getCatalogService(active.serviceId) : undefined;
-  const existingLabels = group.accounts.map((acc, idx) =>
-    getAccountDisplayLabel(acc, idx, group.displayName)
-  );
-  const nextLabel = nextDefaultAccountLabel(existingLabels);
-
-  if (catalogSvc?.requiresCustomUrl) {
-    await openEditModalForTemplate(catalogSvc, group.accounts.length, nextLabel);
-    return;
-  }
-
-  await omniApi.addTab({
-    serviceId: active.serviceId,
-    name: group.displayName,
-    accountLabel: nextLabel,
-    category: active.category,
-    url: catalogSvc?.url ?? active.url,
-    color: active.color,
-    badge: active.badge,
-    uaMode: active.uaMode
-  });
-  showToast(`「${group.displayName} / ${nextLabel}」を追加しました（独立セッション）`);
+interface HeaderServiceOption {
+  key: string;
+  serviceId: string;
+  displayName: string;
+  badge: string;
+  color: string;
+  existingGroup?: ServiceGroup;
+  catalogService?: CatalogService;
+  archivedTemplate?: ServiceInstance;
+  archivedCount: number;
+  activeCount: number;
 }
 
-async function addAccountForActiveService(): Promise<void> {
-  const active = getActiveInstance();
-  const group = getActiveGroup();
-  if (!active || !group) return;
+let headerAddOptionsCache: HeaderServiceOption[] = [];
+let headerAddSelectedServiceKey = '';
+let headerAddSelectedTarget = '';
 
-  const archivedForGroup = (state.config?.archivedInstances ?? []).filter(
-    (a) => getServiceGroupKey(a.instance) === group.key
+function buildHeaderServiceOptions(): HeaderServiceOption[] {
+  const archived = state.config?.archivedInstances ?? [];
+  const groups = getServiceGroups();
+  const options: HeaderServiceOption[] = [];
+  const seenKeys = new Set<string>();
+
+  if (archived.length > 0) {
+    options.push({
+      key: HEADER_ADD_ALL_ARCHIVED_KEY,
+      serviceId: '',
+      displayName: '全SNSのログイン記憶',
+      badge: '記憶',
+      color: '#F59E0B',
+      archivedCount: archived.length,
+      activeCount: 0
+    });
+    seenKeys.add(HEADER_ADD_ALL_ARCHIVED_KEY);
+  }
+
+  for (const grp of groups) {
+    if (seenKeys.has(grp.key)) continue;
+    seenKeys.add(grp.key);
+    const archCount = archived.filter((a) => getServiceGroupKey(a.instance) === grp.key).length;
+    options.push({
+      key: grp.key,
+      serviceId: grp.serviceId,
+      displayName: grp.displayName,
+      badge: grp.badge,
+      color: grp.color,
+      existingGroup: grp,
+      catalogService: grp.serviceId !== 'custom' ? getCatalogService(grp.serviceId) : undefined,
+      archivedCount: archCount,
+      activeCount: grp.accounts.length
+    });
+  }
+
+  for (const entry of archived) {
+    const inst = entry.instance;
+    const key = getServiceGroupKey(inst);
+    if (seenKeys.has(key)) continue;
+    seenKeys.add(key);
+    const catSvc = inst.serviceId !== 'custom' ? getCatalogService(inst.serviceId) : undefined;
+    const archCount = archived.filter((a) => getServiceGroupKey(a.instance) === key).length;
+    const displayName =
+      catSvc?.name ?? (inst.name.replace(/\s*\(\d+\)\s*$/, '').trim() || inst.name);
+    options.push({
+      key,
+      serviceId: inst.serviceId,
+      displayName,
+      badge: catSvc?.badge ?? inst.badge,
+      color: catSvc?.color ?? inst.color,
+      catalogService: catSvc,
+      archivedTemplate: inst,
+      archivedCount: archCount,
+      activeCount: 0
+    });
+  }
+
+  const orderedCatalog = sortCatalogServices(state.catalog, state.config?.settings.catalogOrder ?? []);
+  for (const svc of orderedCatalog) {
+    if (seenKeys.has(svc.id)) continue;
+    seenKeys.add(svc.id);
+    options.push({
+      key: svc.id,
+      serviceId: svc.id,
+      displayName: svc.name,
+      badge: svc.badge,
+      color: svc.color,
+      catalogService: svc,
+      archivedCount: 0,
+      activeCount: 0
+    });
+  }
+
+  return options;
+}
+
+function getHeaderAddArchivedFor(serviceKey: string): ArchivedInstance[] {
+  const archived = state.config?.archivedInstances ?? [];
+  if (serviceKey === HEADER_ADD_ALL_ARCHIVED_KEY) {
+    return archived;
+  }
+  return archived.filter((a) => getServiceGroupKey(a.instance) === serviceKey);
+}
+
+function getHeaderAddNextNewLabel(opt: HeaderServiceOption): string {
+  const grp = opt.existingGroup;
+  if (!grp) return 'メイン';
+  const existingLabels = grp.accounts.map((acc, idx) =>
+    getAccountDisplayLabel(acc, idx, grp.displayName)
   );
-  if (archivedForGroup.length > 0) {
-    await openArchivedPickModal(group.displayName, archivedForGroup, createNewAccountForActiveService);
+  return nextDefaultAccountLabel(existingLabels);
+}
+
+function formatHeaderAddSelectLabel(opt: HeaderServiceOption): string {
+  if (opt.key === HEADER_ADD_ALL_ARCHIVED_KEY) {
+    return `${opt.displayName}（${opt.archivedCount}件）`;
+  }
+  const tags: string[] = [];
+  if (opt.activeCount > 0) {
+    tags.push(opt.activeCount >= 2 ? `${opt.activeCount}垢` : '使用中');
+  }
+  if (opt.archivedCount > 0) {
+    tags.push(`記憶${opt.archivedCount}件`);
+  }
+  return tags.length > 0 ? `${opt.displayName}（${tags.join(' · ')}）` : opt.displayName;
+}
+
+function renderHeaderAddOptions(): void {
+  const opt =
+    headerAddOptionsCache.find((o) => o.key === headerAddSelectedServiceKey) ??
+    headerAddOptionsCache[0];
+  if (!opt) return;
+  headerAddSelectedServiceKey = opt.key;
+
+  const isAllArchived = opt.key === HEADER_ADD_ALL_ARCHIVED_KEY;
+  const allArchived = state.config?.archivedInstances ?? [];
+  const matchingArchived = getHeaderAddArchivedFor(opt.key);
+
+  const validTargets = new Set<string>(matchingArchived.map((e) => `RESTORE:${e.instance.instanceId}`));
+  if (!isAllArchived) {
+    validTargets.add(HEADER_ADD_NEW_TARGET);
+  }
+  if (!validTargets.has(headerAddSelectedTarget)) {
+    if (matchingArchived.length > 0) {
+      headerAddSelectedTarget = `RESTORE:${matchingArchived[0].instance.instanceId}`;
+    } else if (!isAllArchived) {
+      headerAddSelectedTarget = HEADER_ADD_NEW_TARGET;
+    } else {
+      headerAddSelectedTarget = '';
+    }
+  }
+
+  el<HTMLDivElement>('header-add-options-label').textContent = isAllArchived
+    ? `呼び出すアカウントを選択（${matchingArchived.length}件）`
+    : '開くアカウントを選択';
+
+  const listEl = el<HTMLDivElement>('header-add-options');
+  listEl.innerHTML = '';
+
+  const updateConfirmButton = () => {
+    const confirmBtn = el<HTMLButtonElement>('btn-header-add-confirm');
+    confirmBtn.disabled = !headerAddSelectedTarget;
+    if (headerAddSelectedTarget.startsWith('RESTORE:')) {
+      confirmBtn.textContent = '選択したアカウントを呼び出す';
+    } else if (headerAddSelectedTarget === HEADER_ADD_NEW_TARGET) {
+      confirmBtn.textContent = `「${opt.displayName}」を新規で開く`;
+    } else {
+      confirmBtn.textContent = '開く';
+    }
+  };
+
+  const makeChoiceRow = (params: {
+    targetValue: string;
+    badgeText: string;
+    badgeColor?: string;
+    isNewIcon?: boolean;
+    titleText: string;
+    subText: string;
+    archivedEntry?: ArchivedInstance;
+  }) => {
+    const selected = headerAddSelectedTarget === params.targetValue;
+    const row = document.createElement('div');
+    row.className = selected ? 'header-add-option selected' : 'header-add-option';
+    row.setAttribute('role', 'radio');
+    row.setAttribute('aria-checked', String(selected));
+    row.tabIndex = 0;
+
+    const radio = document.createElement('span');
+    radio.className = 'header-add-radio';
+    radio.setAttribute('aria-hidden', 'true');
+
+    const badge = document.createElement('span');
+    badge.className = params.isNewIcon ? 'header-add-badge new-icon' : 'header-add-badge';
+    if (params.badgeColor) {
+      badge.style.background = params.badgeColor;
+    }
+    badge.textContent = params.badgeText;
+
+    const info = document.createElement('div');
+    info.className = 'header-add-option-info';
+
+    const title = document.createElement('div');
+    title.className = 'header-add-option-title';
+    title.textContent = params.titleText;
+
+    const sub = document.createElement('div');
+    sub.className = 'header-add-option-sub';
+    sub.textContent = params.subText;
+
+    info.appendChild(title);
+    info.appendChild(sub);
+
+    row.appendChild(radio);
+    row.appendChild(badge);
+    row.appendChild(info);
+
+    if (params.archivedEntry) {
+      const entry = params.archivedEntry;
+      const renameBtn = document.createElement('button');
+      renameBtn.type = 'button';
+      renameBtn.className = 'btn-secondary btn-xs';
+      renameBtn.textContent = '✎';
+      renameBtn.title = 'アカウント名を編集';
+      renameBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        attachArchivedInlineRename(entry.instance, title, (updated) => {
+          entry.instance = updated;
+        });
+      });
+      row.appendChild(renameBtn);
+    }
+
+    const selectThis = () => {
+      headerAddSelectedTarget = params.targetValue;
+      listEl.querySelectorAll<HTMLDivElement>('.header-add-option').forEach((n) => {
+        const isSelf = n === row;
+        n.classList.toggle('selected', isSelf);
+        n.setAttribute('aria-checked', String(isSelf));
+      });
+      updateConfirmButton();
+    };
+
+    row.addEventListener('click', selectThis);
+    row.addEventListener('dblclick', () => {
+      selectThis();
+      void confirmHeaderAddSelection();
+    });
+    row.addEventListener('keydown', (e) => {
+      if (e.key === ' ' || e.key === 'Enter') {
+        e.preventDefault();
+        selectThis();
+        if (e.key === 'Enter') {
+          void confirmHeaderAddSelection();
+        }
+      }
+    });
+
+    listEl.appendChild(row);
+  };
+
+  for (const entry of matchingArchived) {
+    const inst = entry.instance;
+    const timeStr = formatArchivedTimestamp(entry.archivedAt);
+    makeChoiceRow({
+      targetValue: `RESTORE:${inst.instanceId}`,
+      badgeText: inst.badge,
+      badgeColor: inst.color,
+      titleText: getArchivedDisplayTitle(inst),
+      subText: timeStr ? `ログイン記憶 · 保存: ${timeStr}` : `ログイン記憶 · ${inst.url}`,
+      archivedEntry: entry
+    });
+  }
+
+  if (!isAllArchived) {
+    const nextLabel = getHeaderAddNextNewLabel(opt);
+    const needsUrl = Boolean(opt.catalogService?.requiresCustomUrl && !opt.existingGroup);
+    makeChoiceRow({
+      targetValue: HEADER_ADD_NEW_TARGET,
+      badgeText: '＋',
+      isNewIcon: true,
+      titleText: '新規アカウントで開く',
+      subText: needsUrl
+        ? `「${opt.displayName}」のURLを設定して新しく開く`
+        : `「${opt.displayName} / ${nextLabel}」を独立セッションで新規作成`
+    });
+  }
+
+  const showAllBtn = el<HTMLButtonElement>('btn-header-add-show-all-archived');
+  if (!isAllArchived && allArchived.length > 0 && matchingArchived.length < allArchived.length) {
+    showAllBtn.textContent = `全SNSのログイン記憶（${allArchived.length}件）から選ぶ`;
+    showAllBtn.classList.remove('hidden');
+  } else {
+    showAllBtn.classList.add('hidden');
+  }
+
+  updateConfirmButton();
+}
+
+async function closeHeaderAddModal(): Promise<void> {
+  el('header-add-modal').classList.add('hidden');
+  await syncOverlayToMain();
+}
+
+async function openHeaderAddModal(): Promise<void> {
+  headerAddOptionsCache = buildHeaderServiceOptions();
+  if (headerAddOptionsCache.length === 0) {
+    await openCatalogModal('all');
     return;
   }
 
-  await createNewAccountForActiveService();
+  const activeGroup = getActiveGroup();
+  headerAddSelectedServiceKey =
+    activeGroup && headerAddOptionsCache.some((o) => o.key === activeGroup.key)
+      ? activeGroup.key
+      : headerAddOptionsCache[0].key;
+  headerAddSelectedTarget = '';
+
+  const selectEl = el<HTMLSelectElement>('header-add-service-select');
+  selectEl.innerHTML = '';
+  for (const opt of headerAddOptionsCache) {
+    const optionEl = document.createElement('option');
+    optionEl.value = opt.key;
+    optionEl.textContent = formatHeaderAddSelectLabel(opt);
+    selectEl.appendChild(optionEl);
+  }
+  selectEl.value = headerAddSelectedServiceKey;
+
+  renderHeaderAddOptions();
+  el('header-add-modal').classList.remove('hidden');
+  await syncOverlayToMain();
+  selectEl.focus();
+}
+
+async function createNewAccountForHeaderOption(opt: HeaderServiceOption): Promise<void> {
+  const existingGroup = opt.existingGroup;
+  if (existingGroup) {
+    const base = existingGroup.accounts[0];
+    const nextLabel = getHeaderAddNextNewLabel(opt);
+    const catalogSvc = opt.catalogService;
+    const targetUrl =
+      catalogSvc && !catalogSvc.requiresCustomUrl ? catalogSvc.url : base.url;
+    await omniApi.addTab({
+      serviceId: base.serviceId,
+      name: existingGroup.displayName,
+      accountLabel: nextLabel,
+      category: base.category,
+      url: targetUrl,
+      color: base.color,
+      badge: base.badge,
+      uaMode: base.uaMode
+    });
+    showToast(`「${existingGroup.displayName} / ${nextLabel}」を新規で開きました`);
+    return;
+  }
+
+  const catSvc = opt.catalogService;
+  if (catSvc) {
+    if (catSvc.requiresCustomUrl) {
+      await openEditModalForTemplate(catSvc, 0, 'メイン');
+      return;
+    }
+    await omniApi.addTab({
+      serviceId: catSvc.id,
+      name: catSvc.name,
+      accountLabel: 'メイン',
+      category: catSvc.category,
+      url: catSvc.url,
+      color: catSvc.color,
+      badge: catSvc.badge,
+      uaMode: catSvc.defaultUa
+    });
+    showToast(`「${catSvc.name} / メイン」を新規で開きました`);
+    return;
+  }
+
+  const tpl = opt.archivedTemplate;
+  if (tpl) {
+    await omniApi.addTab({
+      serviceId: tpl.serviceId,
+      name: opt.displayName,
+      accountLabel: 'メイン',
+      category: tpl.category,
+      url: tpl.url,
+      color: tpl.color,
+      badge: tpl.badge,
+      uaMode: tpl.uaMode
+    });
+    showToast(`「${opt.displayName} / メイン」を新規で開きました`);
+  }
+}
+
+async function confirmHeaderAddSelection(): Promise<void> {
+  const target = headerAddSelectedTarget;
+  const opt = headerAddOptionsCache.find((o) => o.key === headerAddSelectedServiceKey);
+  if (!target) return;
+
+  if (target.startsWith('RESTORE:')) {
+    const instanceId = target.substring('RESTORE:'.length);
+    const entry = (state.config?.archivedInstances ?? []).find(
+      (a) => a.instance.instanceId === instanceId
+    );
+    try {
+      await omniApi.restoreArchivedTab(instanceId);
+      await closeHeaderAddModal();
+      showToast(
+        entry
+          ? `「${getArchivedDisplayTitle(entry.instance)}」をログイン記憶から呼び出しました`
+          : 'ログイン記憶からアカウントを呼び出しました'
+      );
+    } catch (err) {
+      showToast(String(err));
+    }
+    return;
+  }
+
+  if (target === HEADER_ADD_NEW_TARGET && opt) {
+    await closeHeaderAddModal();
+    await createNewAccountForHeaderOption(opt);
+  }
 }
 
 const ICON_VOLUME_ON =
@@ -2603,7 +2981,7 @@ function getAccountFilterSettings(): AccountFilterSettings {
     maxFollowing: typeof af?.maxFollowing === 'number' && Number.isFinite(af.maxFollowing) ? af.maxFollowing : null,
     minFollowers: typeof af?.minFollowers === 'number' && Number.isFinite(af.minFollowers) ? af.minFollowers : null,
     maxFollowers: typeof af?.maxFollowers === 'number' && Number.isFinite(af.maxFollowers) ? af.maxFollowers : null,
-    followingGreaterThanFollowers: Boolean(af?.followingGreaterThanFollowers)
+    followingGreaterThanFollowers: false
   };
 }
 
@@ -2612,8 +2990,7 @@ function hasAnyAccountFilterCondition(af: AccountFilterSettings): boolean {
     af.minFollowing != null ||
     af.maxFollowing != null ||
     af.minFollowers != null ||
-    af.maxFollowers != null ||
-    af.followingGreaterThanFollowers
+    af.maxFollowers != null
   );
 }
 
@@ -2636,9 +3013,6 @@ function formatAccountFilterSummary(af: AccountFilterSettings): string {
     parts.push(`FW ${af.minFollowers.toLocaleString('ja-JP')}以上`);
   } else if (af.maxFollowers != null) {
     parts.push(`FW ${af.maxFollowers.toLocaleString('ja-JP')}以下`);
-  }
-  if (af.followingGreaterThanFollowers) {
-    parts.push('F>FW');
   }
   return parts.join(' · ');
 }
@@ -2663,7 +3037,7 @@ function renderAccountFilterUi(): void {
       ? `アカウント条件フィルタ ON（${summary} · クリックで設定 / 右クリックでOFF）`
       : summary
         ? `アカウント条件フィルタ OFF（${summary} · クリックで設定 / 右クリックでON）`
-        : 'アカウント条件フィルタ（フォロー数・フォロワー数・フォロー多め / クリックで設定）';
+        : 'アカウント条件フィルタ（フォロー数・フォロワー数 / クリックで設定）';
 
   const pillBtn = el<HTMLButtonElement>('btn-account-filter');
   const collapsedBtn = el<HTMLButtonElement>('btn-collapsed-account-filter');
@@ -2721,7 +3095,6 @@ async function openAccountFilterModal(): Promise<void> {
   el<HTMLInputElement>('af-max-following').value = af.maxFollowing != null ? String(af.maxFollowing) : '';
   el<HTMLInputElement>('af-min-followers').value = af.minFollowers != null ? String(af.minFollowers) : '';
   el<HTMLInputElement>('af-max-followers').value = af.maxFollowers != null ? String(af.maxFollowers) : '';
-  el<HTMLInputElement>('af-following-gt-followers').checked = af.followingGreaterThanFollowers;
 
   el('account-filter-modal').classList.remove('hidden');
   renderAccountFilterUi();
@@ -2760,7 +3133,6 @@ async function saveAccountFilterModal(): Promise<void> {
   if (minFollowers != null && maxFollowers != null && minFollowers > maxFollowers) {
     [minFollowers, maxFollowers] = [maxFollowers, minFollowers];
   }
-  const followingGreaterThanFollowers = el<HTMLInputElement>('af-following-gt-followers').checked;
   const wantEnabled = el<HTMLInputElement>('af-enabled').checked;
   const next: AccountFilterSettings = {
     enabled:
@@ -2768,13 +3140,12 @@ async function saveAccountFilterModal(): Promise<void> {
       (minFollowing != null ||
         maxFollowing != null ||
         minFollowers != null ||
-        maxFollowers != null ||
-        followingGreaterThanFollowers),
+        maxFollowers != null),
     minFollowing,
     maxFollowing,
     minFollowers,
     maxFollowers,
-    followingGreaterThanFollowers
+    followingGreaterThanFollowers: false
   };
   await omniApi.updateSettings({ accountFilter: next });
   await closeAccountFilterModal();
@@ -2791,7 +3162,6 @@ async function clearAccountFilterSettings(): Promise<void> {
   el<HTMLInputElement>('af-max-following').value = '';
   el<HTMLInputElement>('af-min-followers').value = '';
   el<HTMLInputElement>('af-max-followers').value = '';
-  el<HTMLInputElement>('af-following-gt-followers').checked = false;
   await omniApi.updateSettings({
     accountFilter: {
       enabled: false,
@@ -2893,8 +3263,38 @@ function bindEvents(): void {
         : 'ヘッダーを現在のSNSのアカウントのみに切り替えました'
     );
   });
+  el<HTMLButtonElement>('btn-close-header-add').addEventListener('click', () =>
+    void closeHeaderAddModal()
+  );
+  el<HTMLButtonElement>('btn-header-add-cancel').addEventListener('click', () =>
+    void closeHeaderAddModal()
+  );
+  el<HTMLDivElement>('header-add-modal').addEventListener('click', (e) => {
+    if (e.target === el('header-add-modal')) {
+      void closeHeaderAddModal();
+    }
+  });
+  el<HTMLSelectElement>('header-add-service-select').addEventListener('change', (e) => {
+    headerAddSelectedServiceKey = (e.target as HTMLSelectElement).value;
+    headerAddSelectedTarget = '';
+    renderHeaderAddOptions();
+  });
+  el<HTMLButtonElement>('btn-header-add-show-all-archived').addEventListener('click', () => {
+    headerAddSelectedServiceKey = HEADER_ADD_ALL_ARCHIVED_KEY;
+    headerAddSelectedTarget = '';
+    el<HTMLSelectElement>('header-add-service-select').value = HEADER_ADD_ALL_ARCHIVED_KEY;
+    renderHeaderAddOptions();
+  });
+  el<HTMLButtonElement>('btn-header-add-catalog').addEventListener('click', async () => {
+    await closeHeaderAddModal();
+    await openCatalogModal('all');
+  });
+  el<HTMLButtonElement>('btn-header-add-confirm').addEventListener('click', () => {
+    void confirmHeaderAddSelection();
+  });
+
   el<HTMLButtonElement>('btn-add-account').addEventListener('click', () => {
-    void addAccountForActiveService();
+    void openHeaderAddModal();
   });
 
   // Toolbar actions
@@ -3488,27 +3888,6 @@ function bindEvents(): void {
   el<HTMLButtonElement>('btn-af-clear').addEventListener('click', () =>
     void clearAccountFilterSettings()
   );
-  document.querySelectorAll<HTMLButtonElement>('[data-af-preset]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const preset = btn.dataset.afPreset;
-      el<HTMLInputElement>('af-enabled').checked = true;
-      el<HTMLInputElement>('af-min-following').value = '';
-      el<HTMLInputElement>('af-max-following').value = '';
-      el<HTMLInputElement>('af-min-followers').value = '';
-      el<HTMLInputElement>('af-max-followers').value = '';
-      el<HTMLInputElement>('af-following-gt-followers').checked = false;
-      if (preset === 'following-gt') {
-        el<HTMLInputElement>('af-following-gt-followers').checked = true;
-      } else if (preset === 'min-f-100') {
-        el<HTMLInputElement>('af-min-following').value = '100';
-      } else if (preset === 'min-fw-100') {
-        el<HTMLInputElement>('af-min-followers').value = '100';
-      } else if (preset === 'min-f-100-gt') {
-        el<HTMLInputElement>('af-min-following').value = '100';
-        el<HTMLInputElement>('af-following-gt-followers').checked = true;
-      }
-    });
-  });
   for (const id of ['af-min-following', 'af-max-following', 'af-min-followers', 'af-max-followers']) {
     el<HTMLInputElement>(id).addEventListener('keydown', (e) => {
       if (e.key === 'Enter') {
@@ -3608,6 +3987,8 @@ function bindEvents(): void {
     if (e.key === 'Escape') {
       if (!el('confirm-modal').classList.contains('hidden')) {
         void resolveConfirmDialog(false);
+      } else if (!el('header-add-modal').classList.contains('hidden')) {
+        void closeHeaderAddModal();
       } else if (!el('archived-pick-modal').classList.contains('hidden')) {
         void closeArchivedPickModal();
       } else if (!el('account-filter-modal').classList.contains('hidden')) {

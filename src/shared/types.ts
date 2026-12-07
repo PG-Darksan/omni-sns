@@ -220,7 +220,7 @@ export interface AppSettings {
   gesture: GestureSettings;
   /** フォロー数クロスデバイス同期設定 */
   followSync?: FollowSyncSettings;
-  /** アカウント条件フィルタ設定（フォロー数・フォロワー数・フォロー多め） */
+  /** アカウント条件フィルタ設定（フォロー数・フォロワー数） */
   accountFilter?: AccountFilterSettings;
 }
 

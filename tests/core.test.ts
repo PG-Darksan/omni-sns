@@ -573,7 +573,7 @@ test('PROFILE_STATS_JS account condition filter evaluates F/FW thresholds and fo
   applyCfg({ enabled: false, minFollowing: 100 });
   assert.equal(evalFn({ following: 10, followers: 500 }, 'alice.bsky.social'), 'match');
 
-  // フォロー100人以上 + フォロワー50人以上 + フォロー多め (F > FW)
+  // フォロー100〜1000人 + フォロワー50人以上（旧 followingGreaterThanFollowers フラグは無視される）
   applyCfg({
     enabled: true,
     minFollowing: 100,
@@ -586,12 +586,16 @@ test('PROFILE_STATS_JS account condition filter evaluates F/FW thresholds and fo
   assert.equal(evalFn({ following: 99, followers: 50 }, 'lowf.bsky.social'), 'hide');
   assert.equal(evalFn({ following: 1001, followers: 50 }, 'highf.bsky.social'), 'hide');
   assert.equal(evalFn({ following: 200, followers: 49 }, 'lowfw.bsky.social'), 'hide');
-  assert.equal(evalFn({ following: 200, followers: 200 }, 'eq.bsky.social'), 'hide');
-  assert.equal(evalFn({ following: 200, followers: 300 }, 'fwheavy.bsky.social'), 'hide');
+  assert.equal(evalFn({ following: 200, followers: 200 }, 'eq.bsky.social'), 'match');
+  assert.equal(evalFn({ following: 200, followers: 300 }, 'fwheavy.bsky.social'), 'match');
   assert.equal(evalFn(null, 'pending.bsky.social'), 'pending');
 
+  // 数値範囲が未指定で followingGreaterThanFollowers のみ true の場合は非アクティブ（常に match）
+  applyCfg({ enabled: true, followingGreaterThanFollowers: true });
+  assert.equal(evalFn({ following: 10, followers: 500 }, 'any.bsky.social'), 'match');
+
   // 逆転した min/max も自動補正される
-  applyCfg({ enabled: true, minFollowing: 300, maxFollowing: 100, followingGreaterThanFollowers: false });
+  applyCfg({ enabled: true, minFollowing: 300, maxFollowing: 100 });
   assert.equal(evalFn({ following: 200, followers: 999 }, 'mid.bsky.social'), 'match');
   assert.equal(evalFn({ following: 99, followers: 999 }, 'below.bsky.social'), 'hide');
   assert.equal(evalFn({ following: 301, followers: 999 }, 'above.bsky.social'), 'hide');
@@ -1205,5 +1209,25 @@ test('JEV_FILTER_JS discards stale in-flight results when category changes mid-r
   resolveJev(freshReqId, { alice_cat: false });
   await new Promise((r) => setTimeout(r, 10));
   assert.equal(rowAttrs.get('data-omni-jev-match'), '0');
+});
+
+test('Windows UI exposes selectable header add-account modal and omits removed account-filter presets', () => {
+  const html = fs.readFileSync(path.resolve(process.cwd(), 'src/renderer/index.html'), 'utf-8');
+  const rendererSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/renderer/renderer.ts'), 'utf-8');
+
+  // ヘッダーにアカウントを追加モーダル（SNS選択 + ログイン記憶/新規選択）が存在すること
+  assert.ok(html.includes('id="header-add-modal"'));
+  assert.ok(html.includes('id="header-add-service-select"'));
+  assert.ok(html.includes('id="header-add-options"'));
+  assert.ok(html.includes('id="btn-header-add-confirm"'));
+  assert.ok(rendererSrc.includes('openHeaderAddModal'));
+
+  // アカウント条件フィルタからフォロー多め・100以上プリセット選択肢が削除されていること
+  assert.ok(!html.includes('data-af-preset'));
+  assert.ok(!html.includes('af-following-gt-followers'));
+  assert.ok(!html.includes('フォロー多めのみ'));
+  assert.ok(!html.includes('F 100以上'));
+  assert.ok(!rendererSrc.includes('data-af-preset'));
+  assert.ok(!rendererSrc.includes('af-following-gt-followers'));
 });
 
