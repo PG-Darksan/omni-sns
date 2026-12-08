@@ -1,7 +1,7 @@
 name: omni_sns_mobile
 description: "MultiDock - All-in-One SNS & Matching Browser for Android"
 publish_to: 'none'
-version: 1.8.13+23
+version: 1.8.14+24
 
 environment:
   sdk: ^3.11.0

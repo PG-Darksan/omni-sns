@@ -1343,7 +1343,7 @@ void main() {
 
     expect(purgedIds, ['svc-instagram-del01']);
     expect(delBtn, findsNothing);
-    expect(find.text('新規アカウント（まっさらなログイン）を作成'), findsOneWidget);
+    expect(find.text('新規アカウントを作成'), findsOneWidget);
   });
 
   test('JevService supports female preset and custom free-text categories with isolated caching', () async {

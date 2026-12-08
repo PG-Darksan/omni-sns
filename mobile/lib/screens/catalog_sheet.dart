@@ -376,7 +376,7 @@ class _CatalogScreenState extends State<CatalogScreen> {
                     onCreateNew();
                   },
                   icon: const Icon(Icons.add),
-                  label: const Text('新規アカウント（まっさらなログイン）を作成'),
+                  label: const Text('新規アカウントを作成'),
                 ),
               ],
             ),
