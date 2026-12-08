@@ -3759,6 +3759,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         multiProfileSupported: _multiProfileSupported,
         canReorder: _instances.length >= 2,
         formatArchivedTitle: _formatArchivedDisplayTitle,
+        onPurgeArchived: _purgeArchivedInstance,
+        buildServiceOptions: _buildHeaderServiceOptions,
       ),
     );
     if (!mounted || result == null) return;
@@ -6594,7 +6596,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                           ),
                         ),
                         Text(
-                          'Android · v1.8.12',
+                          'Android · v1.8.13',
                           style: TextStyle(fontSize: 11, color: Colors.grey),
                         ),
                       ],
@@ -9019,6 +9021,8 @@ class _HeaderAddAccountSheet extends StatefulWidget {
     required this.multiProfileSupported,
     required this.canReorder,
     required this.formatArchivedTitle,
+    this.onPurgeArchived,
+    this.buildServiceOptions,
   });
 
   static const String allArchivedServiceKey = '__ALL_ARCHIVED__';
@@ -9031,34 +9035,41 @@ class _HeaderAddAccountSheet extends StatefulWidget {
   final bool multiProfileSupported;
   final bool canReorder;
   final String Function(ServiceInstance) formatArchivedTitle;
+  final Future<void> Function(String instanceId)? onPurgeArchived;
+  final List<_HeaderServiceOption> Function(List<ArchivedInstance> archived)?
+      buildServiceOptions;
 
   @override
   State<_HeaderAddAccountSheet> createState() => _HeaderAddAccountSheetState();
 }
 
 class _HeaderAddAccountSheetState extends State<_HeaderAddAccountSheet> {
+  late List<_HeaderServiceOption> _serviceOptions;
+  late List<ArchivedInstance> _archived;
   late String _selectedServiceKey;
   late String _selectedTarget;
 
   @override
   void initState() {
     super.initState();
+    _serviceOptions = List<_HeaderServiceOption>.from(widget.serviceOptions);
+    _archived = List<ArchivedInstance>.from(widget.archived);
     _selectedServiceKey = widget.initialServiceKey;
     _selectedTarget = _defaultTargetFor(_selectedServiceKey);
   }
 
   _HeaderServiceOption get _selectedOption {
-    return widget.serviceOptions.firstWhere(
+    return _serviceOptions.firstWhere(
       (o) => o.key == _selectedServiceKey,
-      orElse: () => widget.serviceOptions.first,
+      orElse: () => _serviceOptions.first,
     );
   }
 
   List<ArchivedInstance> _archivedFor(String serviceKey) {
     if (serviceKey == _HeaderAddAccountSheet.allArchivedServiceKey) {
-      return widget.archived;
+      return _archived;
     }
-    return widget.archived
+    return _archived
         .where((a) => serviceGroupKey(a.instance) == serviceKey)
         .toList();
   }
@@ -9090,9 +9101,9 @@ class _HeaderAddAccountSheetState extends State<_HeaderAddAccountSheet> {
     if (matching.isNotEmpty) {
       return 'RESTORE:${matching.first.instance.instanceId}';
     }
-    final opt = widget.serviceOptions.firstWhere(
+    final opt = _serviceOptions.firstWhere(
       (o) => o.key == serviceKey,
-      orElse: () => widget.serviceOptions.first,
+      orElse: () => _serviceOptions.first,
     );
     if (_canCreateNewFor(opt)) {
       return _HeaderAddAccountSheet.newAccountTarget;
@@ -9133,6 +9144,69 @@ class _HeaderAddAccountSheetState extends State<_HeaderAddAccountSheet> {
       _selectedServiceKey = nextKey;
       _selectedTarget = _defaultTargetFor(nextKey);
     });
+  }
+
+  Future<void> _confirmDeleteSelectedArchived() async {
+    if (!_selectedTarget.startsWith('RESTORE:')) return;
+    final instanceId = _selectedTarget.substring('RESTORE:'.length);
+    final entry = _archived.cast<ArchivedInstance?>().firstWhere(
+          (a) => a?.instance.instanceId == instanceId,
+          orElse: () => null,
+        );
+    if (entry == null) return;
+    final title = widget.formatArchivedTitle(entry.instance);
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('ログイン記憶を完全削除'),
+        content: Text(
+          '「$title」のログイン記憶（Cookie・プロファイル）を完全に消去しますか？\n※ この操作は取り消せません。',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('キャンセル'),
+          ),
+          FilledButton(
+            key: const ValueKey('header-add-delete-confirm-btn'),
+            style: FilledButton.styleFrom(backgroundColor: Colors.redAccent),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('削除'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    await widget.onPurgeArchived?.call(instanceId);
+    if (!mounted) return;
+    setState(() {
+      _archived.removeWhere((a) => a.instance.instanceId == instanceId);
+      if (widget.buildServiceOptions != null) {
+        _serviceOptions = widget.buildServiceOptions!(_archived);
+      } else {
+        _serviceOptions = _serviceOptions
+            .where(
+              (o) =>
+                  o.key != _HeaderAddAccountSheet.allArchivedServiceKey ||
+                  _archived.isNotEmpty,
+            )
+            .toList();
+      }
+      if (_serviceOptions.isEmpty) {
+        _selectedTarget = '';
+        return;
+      }
+      if (!_serviceOptions.any((o) => o.key == _selectedServiceKey)) {
+        _selectedServiceKey = _serviceOptions
+                .any((o) => o.key == widget.initialServiceKey)
+            ? widget.initialServiceKey
+            : _serviceOptions.first.key;
+      }
+      _selectedTarget = _defaultTargetFor(_selectedServiceKey);
+    });
+    if (_serviceOptions.isEmpty && mounted) {
+      Navigator.of(context).pop();
+    }
   }
 
   void _confirmSelection() {
@@ -9259,8 +9333,9 @@ class _HeaderAddAccountSheetState extends State<_HeaderAddAccountSheet> {
 
     final hasOtherArchived =
         !isAllArchived &&
-        widget.archived.isNotEmpty &&
-        matchingArchived.length < widget.archived.length;
+        _archived.isNotEmpty &&
+        matchingArchived.length < _archived.length;
+    final isRestoreTarget = _selectedTarget.startsWith('RESTORE:');
 
     final choiceWidgets = <Widget>[
       for (final entry in matchingArchived)
@@ -9393,7 +9468,7 @@ class _HeaderAddAccountSheetState extends State<_HeaderAddAccountSheet> {
                     value: opt.key,
                     isExpanded: true,
                     items: [
-                      for (final item in widget.serviceOptions)
+                      for (final item in _serviceOptions)
                         DropdownMenuItem<String>(
                           value: item.key,
                           child: Row(
@@ -9479,22 +9554,43 @@ class _HeaderAddAccountSheetState extends State<_HeaderAddAccountSheet> {
                     ),
                     icon: const Icon(Icons.history_rounded, size: 16),
                     label: Text(
-                      '全SNSのログイン記憶（${widget.archived.length}件）から選ぶ',
+                      '全SNSのログイン記憶（${_archived.length}件）から選ぶ',
                       style: const TextStyle(fontSize: 12),
                     ),
                   ),
                 ),
               ],
               const SizedBox(height: 12),
-              FilledButton.icon(
-                key: const ValueKey('header-add-confirm-btn'),
-                onPressed: canSubmit ? _confirmSelection : null,
-                icon: Icon(confirmIcon, size: 18),
-                label: Text(
-                  confirmLabel,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
+              Row(
+                children: [
+                  Expanded(
+                    child: FilledButton.icon(
+                      key: const ValueKey('header-add-confirm-btn'),
+                      onPressed: canSubmit ? _confirmSelection : null,
+                      icon: Icon(confirmIcon, size: 18),
+                      label: Text(
+                        confirmLabel,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ),
+                  if (isRestoreTarget && widget.onPurgeArchived != null) ...[
+                    const SizedBox(width: 8),
+                    OutlinedButton(
+                      key: const ValueKey('header-add-delete-btn'),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: Colors.redAccent,
+                        side: BorderSide(
+                          color: Colors.redAccent.withValues(alpha: 0.6),
+                        ),
+                        padding: const EdgeInsets.symmetric(horizontal: 14),
+                      ),
+                      onPressed: _confirmDeleteSelectedArchived,
+                      child: const Text('削除'),
+                    ),
+                  ],
+                ],
               ),
               const SizedBox(height: 8),
               Row(

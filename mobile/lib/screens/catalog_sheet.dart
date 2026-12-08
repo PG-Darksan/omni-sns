@@ -162,7 +162,7 @@ class _CatalogScreenState extends State<CatalogScreen> {
     );
   }
 
-  Future<void> _confirmPurgeArchived(ArchivedInstance entry) async {
+  Future<bool> _confirmPurgeArchived(ArchivedInstance entry) async {
     final title = _formatArchivedTitle(entry.instance);
     final ok = await showDialog<bool>(
       context: context,
@@ -184,12 +184,13 @@ class _CatalogScreenState extends State<CatalogScreen> {
         ],
       ),
     );
-    if (ok != true) return;
+    if (ok != true) return false;
     await widget.onPurgeArchived?.call(entry.instance.instanceId);
-    if (!mounted) return;
+    if (!mounted) return true;
     setState(() {
       _archived.removeWhere((a) => a.instance.instanceId == entry.instance.instanceId);
     });
+    return true;
   }
 
   Future<void> _confirmPurgeAllArchived() async {
@@ -228,78 +229,157 @@ class _CatalogScreenState extends State<CatalogScreen> {
     List<ArchivedInstance> saved,
     VoidCallback onCreateNew,
   ) async {
+    final items = List<ArchivedInstance>.from(saved);
     await showModalBottomSheet<void>(
       context: context,
       showDragHandle: true,
-      builder: (ctx) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Text(
-                '「${svc.name}」のログイン記憶があります',
-                style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
-              ),
-              const SizedBox(height: 6),
-              Text(
-                '削除時に保持したログイン状態のまま呼び出すか、新しく追加できます。',
-                style: Theme.of(ctx).textTheme.bodySmall,
-              ),
-              const SizedBox(height: 12),
-              ConstrainedBox(
-                constraints: const BoxConstraints(maxHeight: 260),
-                child: ListView.separated(
-                  shrinkWrap: true,
-                  itemCount: saved.length,
-                  separatorBuilder: (_, _) => const SizedBox(height: 6),
-                  itemBuilder: (_, idx) {
-                    final entry = saved[idx];
-                    final t = _formatArchivedTime(entry.archivedAt);
-                    return ListTile(
-                      dense: true,
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(10),
-                        side: BorderSide(
-                          color: Theme.of(ctx).dividerColor.withValues(alpha: 0.4),
-                        ),
-                      ),
-                      title: Text(
-                        _formatArchivedTitle(entry.instance),
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(fontWeight: FontWeight.w600),
-                      ),
-                      subtitle: Text(
-                        t.isNotEmpty ? '保存: $t' : entry.instance.url,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      trailing: FilledButton(
-                        style: FilledButton.styleFrom(
-                          visualDensity: VisualDensity.compact,
-                        ),
-                        onPressed: () {
-                          Navigator.of(ctx).pop();
-                          _restoreArchived(entry);
-                        },
-                        child: const Text('呼び出す'),
-                      ),
-                    );
-                  },
+      builder: (ctx) => StatefulBuilder(
+        builder: (sheetCtx, setSheetState) => SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  '「${svc.name}」のログイン記憶があります',
+                  style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
                 ),
-              ),
-              const SizedBox(height: 12),
-              OutlinedButton.icon(
-                onPressed: () {
-                  Navigator.of(ctx).pop();
-                  onCreateNew();
-                },
-                icon: const Icon(Icons.add),
-                label: const Text('新規アカウント（まっさらなログイン）を作成'),
-              ),
-            ],
+                const SizedBox(height: 6),
+                Text(
+                  items.isEmpty
+                      ? '保存済みのログイン記憶はすべて削除されました。新しく追加できます。'
+                      : '削除時に保持したログイン状態のまま呼び出すか、新しく追加できます。',
+                  style: Theme.of(sheetCtx).textTheme.bodySmall,
+                ),
+                const SizedBox(height: 12),
+                if (items.isNotEmpty)
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxHeight: 260),
+                    child: ListView.separated(
+                      shrinkWrap: true,
+                      itemCount: items.length,
+                      separatorBuilder: (_, _) => const SizedBox(height: 6),
+                      itemBuilder: (_, idx) {
+                        final entry = items[idx];
+                        final t = _formatArchivedTime(entry.archivedAt);
+                        return Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 8,
+                          ),
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(
+                              color: Theme.of(sheetCtx)
+                                  .dividerColor
+                                  .withValues(alpha: 0.4),
+                            ),
+                          ),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Text(
+                                      _formatArchivedTitle(entry.instance),
+                                      maxLines: 2,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        fontWeight: FontWeight.w600,
+                                        fontSize: 13.5,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      t.isNotEmpty ? '保存: $t' : entry.instance.url,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style:
+                                          Theme.of(sheetCtx).textTheme.bodySmall,
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              FilledButton(
+                                style: FilledButton.styleFrom(
+                                  visualDensity: VisualDensity.compact,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                    vertical: 6,
+                                  ),
+                                  minimumSize: const Size(0, 32),
+                                  tapTargetSize:
+                                      MaterialTapTargetSize.shrinkWrap,
+                                ),
+                                onPressed: () {
+                                  Navigator.of(sheetCtx).pop();
+                                  _restoreArchived(entry);
+                                },
+                                child: const Text(
+                                  '呼び出す',
+                                  style: TextStyle(fontSize: 12),
+                                ),
+                              ),
+                              if (widget.onPurgeArchived != null) ...[
+                                const SizedBox(width: 6),
+                                OutlinedButton(
+                                  key: ValueKey(
+                                    'restore-sheet-delete-${entry.instance.instanceId}',
+                                  ),
+                                  style: OutlinedButton.styleFrom(
+                                    foregroundColor: Colors.redAccent,
+                                    side: BorderSide(
+                                      color: Colors.redAccent
+                                          .withValues(alpha: 0.6),
+                                    ),
+                                    visualDensity: VisualDensity.compact,
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 10,
+                                      vertical: 6,
+                                    ),
+                                    minimumSize: const Size(0, 32),
+                                    tapTargetSize:
+                                        MaterialTapTargetSize.shrinkWrap,
+                                  ),
+                                  onPressed: () async {
+                                    final deleted =
+                                        await _confirmPurgeArchived(entry);
+                                    if (!deleted || !sheetCtx.mounted) return;
+                                    setSheetState(() {
+                                      items.removeWhere(
+                                        (a) =>
+                                            a.instance.instanceId ==
+                                            entry.instance.instanceId,
+                                      );
+                                    });
+                                  },
+                                  child: const Text(
+                                    '削除',
+                                    style: TextStyle(fontSize: 12),
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                const SizedBox(height: 12),
+                OutlinedButton.icon(
+                  onPressed: () {
+                    Navigator.of(sheetCtx).pop();
+                    onCreateNew();
+                  },
+                  icon: const Icon(Icons.add),
+                  label: const Text('新規アカウント（まっさらなログイン）を作成'),
+                ),
+              ],
+            ),
           ),
         ),
       ),

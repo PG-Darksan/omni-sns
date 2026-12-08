@@ -1,6 +1,6 @@
 [package]
 name = "omni-sns"
-version = "1.8.12"
+version = "1.8.13"
 description = "Windows向け 全SNS・マッチングアプリ統合メッセージングブラウザ (All-in-One SNS & Matching Desk)"
 authors = ["Darksan"]
 license = "MIT"

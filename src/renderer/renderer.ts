@@ -922,64 +922,115 @@ async function openArchivedPickModal(
   onCreateNew: () => Promise<void>
 ): Promise<void> {
   pendingNewAccountAction = onCreateNew;
+  const remaining = [...candidates];
   el<HTMLHeadingElement>('archived-pick-title').textContent = `「${serviceName}」にアカウントを追加`;
-  el<HTMLParagraphElement>('archived-pick-desc').textContent =
-    `「${serviceName}」の保存済みログイン記憶が ${candidates.length} 件あります。ログイン済みのまま呼び出すか、新規アカウントを作成できます。`;
 
-  const list = el<HTMLDivElement>('archived-pick-list');
-  list.innerHTML = '';
-  for (const entry of candidates) {
-    const inst = entry.instance;
-    const row = document.createElement('div');
-    row.className = 'archived-pick-row';
+  const renderRows = () => {
+    const desc = el<HTMLParagraphElement>('archived-pick-desc');
+    const list = el<HTMLDivElement>('archived-pick-list');
+    list.innerHTML = '';
 
-    const info = document.createElement('div');
-    info.className = 'archived-pick-row-info';
+    if (remaining.length === 0) {
+      desc.textContent = `「${serviceName}」の保存済みログイン記憶はありません。新規アカウントを作成できます。`;
+      const empty = document.createElement('div');
+      empty.className = 'archived-pick-empty';
+      empty.textContent = '保存済みのログイン記憶はすべて削除されました。';
+      list.appendChild(empty);
+      return;
+    }
 
-    const title = document.createElement('div');
-    title.className = 'archived-pick-row-title';
-    title.textContent = getArchivedDisplayTitle(inst);
+    desc.textContent = `「${serviceName}」の保存済みログイン記憶が ${remaining.length} 件あります。ログイン済みのまま呼び出すか、新規アカウントを作成できます。`;
 
-    const sub = document.createElement('div');
-    sub.className = 'archived-pick-row-sub';
-    const timeStr = formatArchivedTimestamp(entry.archivedAt);
-    sub.textContent = timeStr ? `保存: ${timeStr}` : inst.url;
+    for (const entry of remaining) {
+      const inst = entry.instance;
+      const row = document.createElement('div');
+      row.className = 'archived-pick-row';
 
-    info.appendChild(title);
-    info.appendChild(sub);
+      const info = document.createElement('div');
+      info.className = 'archived-pick-row-info';
 
-    const renameBtn = document.createElement('button');
-    renameBtn.type = 'button';
-    renameBtn.className = 'btn-secondary btn-xs';
-    renameBtn.textContent = '✎';
-    renameBtn.title = 'アカウント名を編集';
-    renameBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      attachArchivedInlineRename(inst, title, (updated) => {
-        entry.instance = updated;
+      const title = document.createElement('div');
+      title.className = 'archived-pick-row-title';
+      title.textContent = getArchivedDisplayTitle(inst);
+
+      const sub = document.createElement('div');
+      sub.className = 'archived-pick-row-sub';
+      const timeStr = formatArchivedTimestamp(entry.archivedAt);
+      sub.textContent = timeStr ? `保存: ${timeStr}` : inst.url;
+
+      info.appendChild(title);
+      info.appendChild(sub);
+
+      const actions = document.createElement('div');
+      actions.className = 'archived-pick-row-actions';
+
+      const renameBtn = document.createElement('button');
+      renameBtn.type = 'button';
+      renameBtn.className = 'btn-secondary btn-xs';
+      renameBtn.textContent = '✎';
+      renameBtn.title = 'アカウント名を編集';
+      renameBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        attachArchivedInlineRename(inst, title, (updated) => {
+          entry.instance = updated;
+        });
       });
-    });
 
-    const restoreBtn = document.createElement('button');
-    restoreBtn.type = 'button';
-    restoreBtn.className = 'btn-primary btn-xs';
-    restoreBtn.textContent = '呼び出す';
-    restoreBtn.addEventListener('click', async () => {
-      try {
-        await omniApi.restoreArchivedTab(inst.instanceId);
-        await closeArchivedPickModal();
-        showToast(`「${getArchivedDisplayTitle(entry.instance)}」をログイン記憶から呼び出しました`);
-      } catch (err) {
-        showToast(String(err));
-      }
-    });
+      const restoreBtn = document.createElement('button');
+      restoreBtn.type = 'button';
+      restoreBtn.className = 'btn-primary btn-xs';
+      restoreBtn.textContent = '呼び出す';
+      restoreBtn.addEventListener('click', async () => {
+        try {
+          await omniApi.restoreArchivedTab(inst.instanceId);
+          await closeArchivedPickModal();
+          showToast(`「${getArchivedDisplayTitle(entry.instance)}」をログイン記憶から呼び出しました`);
+        } catch (err) {
+          showToast(String(err));
+        }
+      });
 
-    row.appendChild(info);
-    row.appendChild(renameBtn);
-    row.appendChild(restoreBtn);
-    list.appendChild(row);
-  }
+      const deleteBtn = document.createElement('button');
+      deleteBtn.type = 'button';
+      deleteBtn.className = 'btn-secondary btn-xs danger-text header-add-delete-btn';
+      deleteBtn.textContent = '削除';
+      deleteBtn.title = 'この保存済みアカウント（ログイン記憶）を完全削除';
+      deleteBtn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        const displayTitle = getArchivedDisplayTitle(entry.instance);
+        const ok = await openConfirmDialog({
+          title: 'ログイン記憶を完全削除',
+          message: `「${displayTitle}」のログイン記憶（Cookie・セッション）を完全に消去しますか？\n※ この操作は取り消せません。`,
+          confirmLabel: '削除',
+          danger: true,
+          anchorEl: deleteBtn,
+          anchorPoint: { x: e.clientX, y: e.clientY }
+        });
+        if (!ok) return;
+        try {
+          await omniApi.purgeArchivedTab(inst.instanceId);
+          const idx = remaining.findIndex((item) => item.instance.instanceId === inst.instanceId);
+          if (idx !== -1) {
+            remaining.splice(idx, 1);
+          }
+          renderRows();
+          showToast(`「${displayTitle}」のログイン記憶を完全削除しました`);
+        } catch (err) {
+          showToast(String(err));
+        }
+      });
 
+      actions.appendChild(renameBtn);
+      actions.appendChild(restoreBtn);
+      actions.appendChild(deleteBtn);
+
+      row.appendChild(info);
+      row.appendChild(actions);
+      list.appendChild(row);
+    }
+  };
+
+  renderRows();
   el('archived-pick-modal').classList.remove('hidden');
   await syncOverlayToMain();
 }
@@ -1146,8 +1197,12 @@ function renderHeaderAddOptions(): void {
 
   const updateConfirmButton = () => {
     const confirmBtn = el<HTMLButtonElement>('btn-header-add-confirm');
+    const deleteBtn = el<HTMLButtonElement>('btn-header-add-delete');
+    const isRestoreSelected = headerAddSelectedTarget.startsWith('RESTORE:');
     confirmBtn.disabled = !headerAddSelectedTarget;
-    if (headerAddSelectedTarget.startsWith('RESTORE:')) {
+    deleteBtn.classList.toggle('hidden', !isRestoreSelected);
+    deleteBtn.disabled = !isRestoreSelected;
+    if (isRestoreSelected) {
       confirmBtn.textContent = '選択したアカウントを呼び出す';
     } else if (headerAddSelectedTarget === HEADER_ADD_NEW_TARGET) {
       confirmBtn.textContent = `「${opt.displayName}」を新規で開く`;
@@ -1286,6 +1341,73 @@ function renderHeaderAddOptions(): void {
 async function closeHeaderAddModal(): Promise<void> {
   el('header-add-modal').classList.add('hidden');
   await syncOverlayToMain();
+}
+
+function refreshHeaderAddModal(): void {
+  const modal = el('header-add-modal');
+  if (modal.classList.contains('hidden')) return;
+
+  headerAddOptionsCache = buildHeaderServiceOptions();
+  if (headerAddOptionsCache.length === 0) {
+    void closeHeaderAddModal();
+    return;
+  }
+
+  if (!headerAddOptionsCache.some((o) => o.key === headerAddSelectedServiceKey)) {
+    const activeGroup = getActiveGroup();
+    headerAddSelectedServiceKey =
+      activeGroup && headerAddOptionsCache.some((o) => o.key === activeGroup.key)
+        ? activeGroup.key
+        : headerAddOptionsCache[0].key;
+  }
+
+  const selectEl = el<HTMLSelectElement>('header-add-service-select');
+  selectEl.innerHTML = '';
+  for (const opt of headerAddOptionsCache) {
+    const optionEl = document.createElement('option');
+    optionEl.value = opt.key;
+    optionEl.textContent = formatHeaderAddSelectLabel(opt);
+    selectEl.appendChild(optionEl);
+  }
+  selectEl.value = headerAddSelectedServiceKey;
+
+  renderHeaderAddOptions();
+}
+
+async function deleteSelectedHeaderAddArchived(event?: MouseEvent): Promise<void> {
+  const target = headerAddSelectedTarget;
+  if (!target.startsWith('RESTORE:')) return;
+  const instanceId = target.substring('RESTORE:'.length);
+  const entry = (state.config?.archivedInstances ?? []).find(
+    (a) => a.instance.instanceId === instanceId
+  );
+  if (!entry) return;
+  const displayTitle = getArchivedDisplayTitle(entry.instance);
+  const deleteBtn = el<HTMLButtonElement>('btn-header-add-delete');
+  const ok = await openConfirmDialog({
+    title: 'ログイン記憶を完全削除',
+    message: `「${displayTitle}」のログイン記憶（Cookie・セッション）を完全に消去しますか？\n※ この操作は取り消せません。`,
+    confirmLabel: '削除',
+    danger: true,
+    anchorEl: deleteBtn,
+    anchorPoint: event ? { x: event.clientX, y: event.clientY } : null
+  });
+  if (!ok) return;
+  try {
+    await omniApi.purgeArchivedTab(instanceId);
+    if (state.config) {
+      state.config = {
+        ...state.config,
+        archivedInstances: (state.config.archivedInstances ?? []).filter(
+          (a) => a.instance.instanceId !== instanceId
+        )
+      };
+    }
+    refreshHeaderAddModal();
+    showToast(`「${displayTitle}」のログイン記憶を完全削除しました`);
+  } catch (err) {
+    showToast(String(err));
+  }
 }
 
 async function openHeaderAddModal(): Promise<void> {
@@ -3200,6 +3322,21 @@ function renderAll(): void {
       renderCatalog();
     }
   }
+  const headerAddModal = el('header-add-modal');
+  if (
+    !headerAddModal.classList.contains('hidden') &&
+    el('confirm-modal').classList.contains('hidden')
+  ) {
+    const activeEl = document.activeElement;
+    const isEditingHeaderAddInput =
+      (activeEl instanceof HTMLInputElement ||
+        activeEl instanceof HTMLTextAreaElement ||
+        activeEl instanceof HTMLSelectElement) &&
+      headerAddModal.contains(activeEl);
+    if (!isEditingHeaderAddInput) {
+      refreshHeaderAddModal();
+    }
+  }
 }
 
 function bindEvents(): void {
@@ -3288,6 +3425,9 @@ function bindEvents(): void {
   el<HTMLButtonElement>('btn-header-add-catalog').addEventListener('click', async () => {
     await closeHeaderAddModal();
     await openCatalogModal('all');
+  });
+  el<HTMLButtonElement>('btn-header-add-delete').addEventListener('click', (e) => {
+    void deleteSelectedHeaderAddArchived(e);
   });
   el<HTMLButtonElement>('btn-header-add-confirm').addEventListener('click', () => {
     void confirmHeaderAddSelection();

@@ -1268,6 +1268,84 @@ void main() {
     expect(result!.restoreArchivedInstanceId, 'svc-instagram-sub01');
   });
 
+  testWidgets('CatalogScreen restore-or-add sheet allows deleting archived login via 削除 button', (tester) async {
+    const archived = ArchivedInstance(
+      archivedAt: 1700000000,
+      instance: ServiceInstance(
+        instanceId: 'svc-instagram-del01',
+        serviceId: 'instagram',
+        name: 'Instagram',
+        accountLabel: '削除対象垢',
+        detectedHandle: 'del_user',
+        profileName: 'omnisns_svc-instagram-del01',
+        category: 'major-sns',
+        url: 'https://www.instagram.com/direct/inbox/',
+        colorHex: '#E1306C',
+        badge: 'IG',
+        notificationsEnabled: true,
+        order: 0,
+      ),
+    );
+    const svc = CatalogService(
+      id: 'instagram',
+      name: 'Instagram',
+      aliases: ['ig'],
+      category: 'major-sns',
+      url: 'https://www.instagram.com/direct/inbox/',
+      homeUrl: 'https://www.instagram.com/',
+      colorHex: '#E1306C',
+      badge: 'IG',
+      description: 'Instagram DM',
+    );
+
+    final purgedIds = <String>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: CatalogScreen(
+          categories: const [
+            CategoryMeta(
+              id: 'major-sns',
+              label: 'メジャーSNS',
+              description: '',
+            ),
+          ],
+          catalog: const [svc],
+          existingInstances: const [],
+          multiProfileSupported: true,
+          archivedInstances: const [archived],
+          onPurgeArchived: (id) async {
+            purgedIds.add(id);
+          },
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Instagram カードの追加ボタンをタップしてログイン記憶呼び出しシートを開く
+    await tester.tap(find.text('＋追加'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('「Instagram」のログイン記憶があります'), findsOneWidget);
+    expect(find.text('呼び出す'), findsOneWidget);
+    final delBtn = find.byKey(const ValueKey('restore-sheet-delete-svc-instagram-del01'));
+    expect(delBtn, findsOneWidget);
+    expect(
+      find.descendant(of: delBtn, matching: find.text('削除')),
+      findsOneWidget,
+    );
+
+    await tester.tap(delBtn);
+    await tester.pumpAndSettle();
+    expect(find.text('ログイン記憶を完全削除'), findsOneWidget);
+
+    await tester.tap(find.text('完全削除'));
+    await tester.pumpAndSettle();
+
+    expect(purgedIds, ['svc-instagram-del01']);
+    expect(delBtn, findsNothing);
+    expect(find.text('新規アカウント（まっさらなログイン）を作成'), findsOneWidget);
+  });
+
   test('JevService supports female preset and custom free-text categories with isolated caching', () async {
     expect(JevService.isFemalePresetCategory('女の子'), isTrue);
     expect(JevService.isFemalePresetCategory('カフェ・グルメ'), isFalse);
@@ -3353,6 +3431,40 @@ void main() {
       findsOneWidget,
     );
     expect(find.byKey(const ValueKey('header-add-option-new')), findsOneWidget);
+    // ログイン記憶が選択されているときは呼び出しボタン横に「削除」ボタンが表示される
+    expect(find.byKey(const ValueKey('header-add-delete-btn')), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('header-add-delete-btn')),
+        matching: find.text('削除'),
+      ),
+      findsOneWidget,
+    );
+
+    // 「新規アカウントで開く」を選択すると「削除」ボタンが非表示になる
+    await tester.tap(find.byKey(const ValueKey('header-add-option-new')));
+    await tester.pump();
+    expect(find.byKey(const ValueKey('header-add-delete-btn')), findsNothing);
+
+    // 保存済みアカウントを再選択し、「削除」ボタンから完全削除できること
+    await tester.tap(
+      find.byKey(const ValueKey('header-add-option-archived-ig-arch-1')),
+    );
+    await tester.pump();
+    expect(find.byKey(const ValueKey('header-add-delete-btn')), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('header-add-delete-btn')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text('ログイン記憶を完全削除'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('header-add-delete-confirm-btn')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(
+      find.byKey(const ValueKey('header-add-option-archived-ig-arch-1')),
+      findsNothing,
+    );
+    // Instagram の保存済みアカウントが0件になったため「削除」ボタンも非表示になる
+    expect(find.byKey(const ValueKey('header-add-delete-btn')), findsNothing);
 
     // 2. 全SNSのログイン記憶に切り替えて Bluesky の保存済みアカウントを呼び出す
     await tester.tap(find.byKey(const ValueKey('header-add-show-all-archived-btn')));

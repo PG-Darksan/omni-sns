@@ -1215,12 +1215,17 @@ test('Windows UI exposes selectable header add-account modal and omits removed a
   const html = fs.readFileSync(path.resolve(process.cwd(), 'src/renderer/index.html'), 'utf-8');
   const rendererSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/renderer/renderer.ts'), 'utf-8');
 
-  // ヘッダーにアカウントを追加モーダル（SNS選択 + ログイン記憶/新規選択）が存在すること
+  // ヘッダーにアカウントを追加モーダル（SNS選択 + ログイン記憶/新規選択 + 削除ボタン）が存在すること
   assert.ok(html.includes('id="header-add-modal"'));
   assert.ok(html.includes('id="header-add-service-select"'));
   assert.ok(html.includes('id="header-add-options"'));
   assert.ok(html.includes('id="btn-header-add-confirm"'));
+  assert.ok(html.includes('id="btn-header-add-delete"'));
+  assert.ok(html.includes('>削除</button>'));
   assert.ok(rendererSrc.includes('openHeaderAddModal'));
+  assert.ok(rendererSrc.includes('deleteSelectedHeaderAddArchived'));
+  assert.ok(rendererSrc.includes('refreshHeaderAddModal'));
+  assert.ok(rendererSrc.includes("deleteBtn.textContent = '削除'"));
 
   // アカウント条件フィルタからフォロー多め・100以上プリセット選択肢が削除されていること
   assert.ok(!html.includes('data-af-preset'));

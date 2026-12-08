@@ -2497,7 +2497,7 @@ dependencies = [
 
 [[package]]
 name = "omni-sns"
-version = "1.8.12"
+version = "1.8.13"
 dependencies = [
  "base64 0.23.1",
  "image",
