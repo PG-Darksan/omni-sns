@@ -176,6 +176,8 @@ export interface AccountFilterSettings {
   maxFollowing?: number | null;
   minFollowers?: number | null;
   maxFollowers?: number | null;
+  minOnewayHours?: number | null;
+  maxOnewayHours?: number | null;
   followingGreaterThanFollowers: boolean;
 }
 

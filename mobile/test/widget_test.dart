@@ -1612,20 +1612,33 @@ void main() {
       minFollowing: 500,
       maxFollowing: 100,
       minFollowers: 50,
+      minOnewayHours: 72,
+      maxOnewayHours: 24,
       followingGreaterThanFollowers: true,
     ).sanitized();
     expect(swapped.isActive, isTrue);
     expect(swapped.minFollowing, 100);
     expect(swapped.maxFollowing, 500);
     expect(swapped.minFollowers, 50);
+    expect(swapped.minOnewayHours, 24);
+    expect(swapped.maxOnewayHours, 72);
     expect(swapped.followingGreaterThanFollowers, isFalse);
-    expect(swapped.summaryLabel, 'F 100〜500 · FW 50以上');
+    expect(swapped.summaryLabel, 'F 100〜500 · FW 50以上 · 片思い 24〜72時間');
+
+    final onewayOnly = const AccountFilterSettings(
+      enabled: true,
+      minOnewayHours: 24,
+    ).sanitized();
+    expect(onewayOnly.isActive, isTrue);
+    expect(onewayOnly.summaryLabel, '片思い 24時間以上');
 
     final jsCfg = swapped.toJsConfig();
     expect(jsCfg['enabled'], isTrue);
     expect(jsCfg['minFollowing'], 100);
     expect(jsCfg['maxFollowing'], 500);
     expect(jsCfg['minFollowers'], 50);
+    expect(jsCfg['minOnewayHours'], 24);
+    expect(jsCfg['maxOnewayHours'], 72);
     expect(jsCfg['followingGreaterThanFollowers'], isFalse);
 
     final appSettings = AppSettings(accountFilter: swapped);
@@ -1634,6 +1647,8 @@ void main() {
     expect(restored.accountFilter.minFollowing, 100);
     expect(restored.accountFilter.maxFollowing, 500);
     expect(restored.accountFilter.minFollowers, 50);
+    expect(restored.accountFilter.minOnewayHours, 24);
+    expect(restored.accountFilter.maxOnewayHours, 72);
     expect(restored.accountFilter.followingGreaterThanFollowers, isFalse);
 
     // 旧設定 JSON（followingGreaterThanFollowers: true のみ）は安全に無効化される
@@ -1734,6 +1749,9 @@ void main() {
     await tester.pump(const Duration(milliseconds: 250));
 
     expect(find.byKey(const ValueKey('af-sheet-min-following')), findsOneWidget);
+    expect(find.byKey(const ValueKey('af-sheet-min-oneway-hours')), findsOneWidget);
+    expect(find.byKey(const ValueKey('af-sheet-max-oneway-hours')), findsOneWidget);
+    expect(find.byKey(const ValueKey('af-sheet-oneway-quick-24')), findsOneWidget);
     // 削除済みのクイックプリセット・フォロー多めチェックボックスが表示されないこと
     expect(find.text('フォロー多め (F>FW)'), findsNothing);
     expect(find.text('F 100以上'), findsNothing);
@@ -1749,6 +1767,7 @@ void main() {
       find.byKey(const ValueKey('af-sheet-min-followers')),
       '50',
     );
+    await tester.tap(find.byKey(const ValueKey('af-sheet-oneway-quick-24')));
     await tester.pump();
     await tester.tap(find.byKey(const ValueKey('af-sheet-save')));
     await tester.pump();
@@ -1758,7 +1777,7 @@ void main() {
     expect(
       find.descendant(
         of: find.byKey(const ValueKey('account-filter-status-bar')),
-        matching: find.textContaining('F 100以上 · FW 50以上'),
+        matching: find.textContaining('F 100以上 · FW 50以上 · 片思い 24時間以上'),
       ),
       findsOneWidget,
     );
@@ -3062,7 +3081,7 @@ void main() {
 
     expect(find.text('OFF · 初期状態'), findsOneWidget);
     // Tap account filter item -> live summary should refresh immediately upon return
-    await tester.tap(find.text('アカウント条件フィルタ（F / FW）'));
+    await tester.tap(find.text('アカウント条件フィルタ（F / FW / 片思い）'));
     await tester.pumpAndSettle();
     expect(find.text('ON · フォロー 100人以上'), findsOneWidget);
 

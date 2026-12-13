@@ -958,7 +958,7 @@ class ArchivedInstance {
   }
 }
 
-/// アカウント条件フィルタ設定（フォロー数・フォロワー数絞り込み）。
+/// アカウント条件フィルタ設定（フォロー数・フォロワー数・片思い期間絞り込み）。
 class AccountFilterSettings {
   const AccountFilterSettings({
     this.enabled = false,
@@ -966,16 +966,21 @@ class AccountFilterSettings {
     this.maxFollowing,
     this.minFollowers,
     this.maxFollowers,
+    this.minOnewayHours,
+    this.maxOnewayHours,
     this.followingGreaterThanFollowers = false,
   });
 
   static const int maxBound = 1000000000;
+  static const int maxOnewayHoursBound = 100000;
 
   final bool enabled;
   final int? minFollowing;
   final int? maxFollowing;
   final int? minFollowers;
   final int? maxFollowers;
+  final int? minOnewayHours;
+  final int? maxOnewayHours;
   /// 後方互換用フィールド（色分け表示と重複するためフィルタ条件としては常に無効化）。
   final bool followingGreaterThanFollowers;
 
@@ -983,7 +988,9 @@ class AccountFilterSettings {
       minFollowing != null ||
       maxFollowing != null ||
       minFollowers != null ||
-      maxFollowers != null;
+      maxFollowers != null ||
+      minOnewayHours != null ||
+      maxOnewayHours != null;
 
   bool get isActive => enabled && hasAnyCondition;
 
@@ -1002,14 +1009,27 @@ class AccountFilterSettings {
       minFw = maxFw;
       maxFw = t;
     }
-    final hasAny =
-        minF != null || maxF != null || minFw != null || maxFw != null;
+    var minOw = minOnewayHours?.clamp(0, maxOnewayHoursBound);
+    var maxOw = maxOnewayHours?.clamp(0, maxOnewayHoursBound);
+    if (minOw != null && maxOw != null && minOw > maxOw) {
+      final t = minOw;
+      minOw = maxOw;
+      maxOw = t;
+    }
+    final hasAny = minF != null ||
+        maxF != null ||
+        minFw != null ||
+        maxFw != null ||
+        minOw != null ||
+        maxOw != null;
     return AccountFilterSettings(
       enabled: enabled && hasAny,
       minFollowing: minF,
       maxFollowing: maxF,
       minFollowers: minFw,
       maxFollowers: maxFw,
+      minOnewayHours: minOw,
+      maxOnewayHours: maxOw,
       followingGreaterThanFollowers: false,
     );
   }
@@ -1030,6 +1050,13 @@ class AccountFilterSettings {
     } else if (maxFollowers != null) {
       parts.add('FW $maxFollowers以下');
     }
+    if (minOnewayHours != null && maxOnewayHours != null) {
+      parts.add('片思い $minOnewayHours〜$maxOnewayHours時間');
+    } else if (minOnewayHours != null) {
+      parts.add('片思い $minOnewayHours時間以上');
+    } else if (maxOnewayHours != null) {
+      parts.add('片思い $maxOnewayHours時間以下');
+    }
     return parts.join(' · ');
   }
 
@@ -1043,6 +1070,10 @@ class AccountFilterSettings {
     bool clearMinFollowers = false,
     int? maxFollowers,
     bool clearMaxFollowers = false,
+    int? minOnewayHours,
+    bool clearMinOnewayHours = false,
+    int? maxOnewayHours,
+    bool clearMaxOnewayHours = false,
     bool? followingGreaterThanFollowers,
   }) {
     return AccountFilterSettings(
@@ -1055,6 +1086,12 @@ class AccountFilterSettings {
           clearMinFollowers ? null : (minFollowers ?? this.minFollowers),
       maxFollowers:
           clearMaxFollowers ? null : (maxFollowers ?? this.maxFollowers),
+      minOnewayHours: clearMinOnewayHours
+          ? null
+          : (minOnewayHours ?? this.minOnewayHours),
+      maxOnewayHours: clearMaxOnewayHours
+          ? null
+          : (maxOnewayHours ?? this.maxOnewayHours),
       followingGreaterThanFollowers: false,
     );
   }
@@ -1067,6 +1104,8 @@ class AccountFilterSettings {
       'maxFollowing': s.maxFollowing,
       'minFollowers': s.minFollowers,
       'maxFollowers': s.maxFollowers,
+      'minOnewayHours': s.minOnewayHours,
+      'maxOnewayHours': s.maxOnewayHours,
       'followingGreaterThanFollowers': false,
     };
   }
@@ -1079,6 +1118,8 @@ class AccountFilterSettings {
       if (s.maxFollowing != null) 'maxFollowing': s.maxFollowing,
       if (s.minFollowers != null) 'minFollowers': s.minFollowers,
       if (s.maxFollowers != null) 'maxFollowers': s.maxFollowers,
+      if (s.minOnewayHours != null) 'minOnewayHours': s.minOnewayHours,
+      if (s.maxOnewayHours != null) 'maxOnewayHours': s.maxOnewayHours,
       'followingGreaterThanFollowers': false,
     };
   }
@@ -1090,6 +1131,10 @@ class AccountFilterSettings {
       maxFollowing: _clampNonNegInt(json['maxFollowing'], maxBound),
       minFollowers: _clampNonNegInt(json['minFollowers'], maxBound),
       maxFollowers: _clampNonNegInt(json['maxFollowers'], maxBound),
+      minOnewayHours:
+          _clampNonNegInt(json['minOnewayHours'], maxOnewayHoursBound),
+      maxOnewayHours:
+          _clampNonNegInt(json['maxOnewayHours'], maxOnewayHoursBound),
       followingGreaterThanFollowers: false,
     ).sanitized();
   }

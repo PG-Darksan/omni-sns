@@ -1234,5 +1234,177 @@ test('Windows UI exposes selectable header add-account modal and omits removed a
   assert.ok(!html.includes('F 100以上'));
   assert.ok(!rendererSrc.includes('data-af-preset'));
   assert.ok(!rendererSrc.includes('af-following-gt-followers'));
+
+  // 片思い期間（時間）フィルタ UI が追加されていること
+  assert.ok(html.includes('id="af-min-oneway-hours"'));
+  assert.ok(html.includes('id="af-max-oneway-hours"'));
+  assert.ok(html.includes('data-af-oneway-hours="24"'));
+  assert.ok(rendererSrc.includes('minOnewayHours'));
+  assert.ok(rendererSrc.includes('maxOnewayHours'));
+  assert.ok(rendererSrc.includes('syncAccountFilterOnewayChips'));
 });
+
+test('Windows and Android PROFILE_STATS_JS evaluate one-way follow duration filter (hours) and Bluesky TID timestamps accurately', () => {
+  const winSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src-tauri/src/platform_win.rs'),
+    'utf8'
+  );
+  const winMatch = /pub const PROFILE_STATS_JS: &str = r#"([\s\S]*?)"#;/.exec(winSrc);
+  assert.ok(winMatch, 'Windows PROFILE_STATS_JS must exist');
+
+  const ktSrc = fs.readFileSync(
+    path.resolve(
+      process.cwd(),
+      'mobile/android/app/src/main/kotlin/com/pgdarksan/omni_sns_mobile/OmniWebView.kt'
+    ),
+    'utf8'
+  );
+  const partRe = /private val PROFILE_STATS_JS_PART_\d+: String = """\r?\n([\s\S]*?)\r?\n"""/g;
+  const parts: string[] = [];
+  let pm: RegExpExecArray | null;
+  while ((pm = partRe.exec(ktSrc)) !== null) {
+    parts.push(pm[1].replace(/\$\{'\$'\}/g, '$'));
+  }
+  assert.ok(parts.length >= 2, 'Android PROFILE_STATS_JS parts must exist');
+  const andJs = parts.join('\n');
+
+  const encodeTid = (ms: number, clockId = 42): string => {
+    const alphabet = '234567abcdefghijklmnopqrstuvwxyz';
+    let val = (BigInt(ms) * 1000n << 10n) | BigInt(clockId & 0x3ff);
+    let out = '';
+    for (let i = 0; i < 13; i++) {
+      out = alphabet[Number(val & 31n)] + out;
+      val >>= 5n;
+    }
+    return out;
+  };
+
+  const makeSandbox = (hostname: string, pathname: string, initialStorage: Record<string, string>) => {
+    const store = new Map<string, string>(Object.entries(initialStorage));
+    const sandbox: Record<string, unknown> = {
+      URL,
+      URLSearchParams,
+      Promise,
+      Date,
+      Set,
+      WeakMap,
+      setTimeout() { return 1; },
+      clearTimeout() {},
+      setInterval() { return 1; },
+      clearInterval() {},
+      CustomEvent: class { constructor(public type: string, public detail?: unknown) {} },
+      dispatchEvent() {},
+      addEventListener() {},
+      localStorage: {
+        getItem(k: string) { return store.has(k) ? store.get(k)! : null; },
+        setItem(k: string, v: string) { store.set(k, String(v)); },
+        removeItem(k: string) { store.delete(k); }
+      },
+      location: { hostname, pathname, search: '', href: `https://${hostname}${pathname}` },
+      history: { pushState() {}, replaceState() {} },
+      document: {
+        readyState: 'loading',
+        visibilityState: 'visible',
+        cookie: '',
+        documentElement: {
+          classList: { add() {}, remove() {}, contains() { return false; } },
+          setAttribute() {},
+          appendChild() {}
+        },
+        head: { appendChild() {} },
+        body: { appendChild() {}, querySelectorAll() { return []; } },
+        getElementById() { return null; },
+        createElement() { return { style: {}, setAttribute() {}, classList: { add() {}, remove() {} } }; },
+        querySelector() { return null; },
+        querySelectorAll() { return []; },
+        addEventListener() {}
+      },
+      chrome: { webview: { postMessage() {} } },
+      fetch: async () => ({ ok: false, status: 500 })
+    };
+    sandbox.window = sandbox;
+    sandbox.top = sandbox;
+    return sandbox;
+  };
+
+  const now = Date.now();
+  const H = 3600 * 1000;
+
+  for (const [label, js] of [
+    ['Windows', winMatch[1]],
+    ['Android', andJs]
+  ] as const) {
+    // 1. Bluesky: TID からのフォロー日時自動デコード + 片思い期間絞り込み
+    const bskyStorage = {
+      'omnisns_followed_at_v1_bluesky_bsky.app': JSON.stringify({
+        'fresh.bsky.social': now - 5 * H,
+        'exact24.bsky.social': now - 24 * H - 5000,
+        'old48.bsky.social': now - 48 * H,
+        'ancient96.bsky.social': now - 96 * H
+      })
+    };
+    const bskySandbox = makeSandbox('bsky.app', '/profile/me.bsky.social/follows', bskyStorage);
+    vm.runInNewContext(js, bskySandbox);
+
+    const applyCfg = bskySandbox.__omniAccountFilterApplyConfig as (cfg: Record<string, unknown>) => void;
+    const evalFn = bskySandbox.__omniEvaluateAccountFilter as (entry: Record<string, unknown> | null, handle: string) => string;
+    const bindUri = bskySandbox.__omniBindBlueskyFollowUri as (handleOrDid: string, uri: string) => void;
+
+    // Bluesky follow URI の TID から 30時間前を自動デコード
+    bindUri('tid30.bsky.social', `at://did:plc:self/app.bsky.graph.follow/${encodeTid(now - 30 * H)}`);
+    bindUri('tid10.bsky.social', `at://did:plc:self/app.bsky.graph.follow/${encodeTid(now - 10 * H)}`);
+
+    // 24時間以上の片思いのみ表示
+    applyCfg({ enabled: true, minOnewayHours: 24 });
+    assert.equal(evalFn({ iFollow: true, followsMe: false }, 'fresh.bsky.social'), 'hide', `${label}: 5h < 24h`);
+    assert.equal(evalFn({ iFollow: true, followsMe: false }, 'exact24.bsky.social'), 'match', `${label}: 24h >= 24h`);
+    assert.equal(evalFn({ iFollow: true, followsMe: false }, 'old48.bsky.social'), 'match', `${label}: 48h >= 24h`);
+    assert.equal(evalFn({ iFollow: true, followsMe: false }, 'tid30.bsky.social'), 'match', `${label}: Bluesky TID 30h >= 24h`);
+    assert.equal(evalFn({ iFollow: true, followsMe: false }, 'tid10.bsky.social'), 'hide', `${label}: Bluesky TID 10h < 24h`);
+    assert.equal(evalFn({ iFollow: true, followsMe: true }, 'old48.bsky.social'), 'hide', `${label}: mutual must hide`);
+    assert.equal(evalFn({ iFollow: false, followsMe: true }, 'old48.bsky.social'), 'hide', `${label}: follower-only must hide`);
+    assert.equal(evalFn({ iFollow: false, followsMe: false }, 'old48.bsky.social'), 'hide', `${label}: unfollowed must hide`);
+    assert.equal(evalFn({ iFollow: true, followsMe: false }, 'nots.bsky.social'), 'hide', `${label}: unrecorded timestamp hides when min > 0`);
+    assert.equal(evalFn(null, 'pending.bsky.social'), 'pending', `${label}: unknown relation on Bluesky is pending`);
+
+    // 範囲指定 (逆転入力 72 〜 24 も自動補正されて 24〜72時間 になる)
+    applyCfg({ enabled: true, minOnewayHours: 72, maxOnewayHours: 24 });
+    assert.equal(evalFn({ iFollow: true, followsMe: false }, 'fresh.bsky.social'), 'hide', `${label}: 5h outside 24-72h`);
+    assert.equal(evalFn({ iFollow: true, followsMe: false }, 'old48.bsky.social'), 'match', `${label}: 48h inside 24-72h`);
+    assert.equal(evalFn({ iFollow: true, followsMe: false }, 'ancient96.bsky.social'), 'hide', `${label}: 96h outside 24-72h`);
+
+    // 0時間以上 = タイムスタンプ未記録の片思いアカウントもすべて一致
+    applyCfg({ enabled: true, minOnewayHours: 0 });
+    assert.equal(evalFn({ iFollow: true, followsMe: false }, 'nots.bsky.social'), 'match', `${label}: 0h+ matches all oneway`);
+    assert.equal(evalFn({ iFollow: true, followsMe: true }, 'nots.bsky.social'), 'hide', `${label}: 0h+ hides mutual`);
+
+    // F/FW 条件と片思い期間の AND 併用（相互や期間未満は F/FW 未取得でも即 hide）
+    applyCfg({ enabled: true, minFollowing: 100, minOnewayHours: 24 });
+    assert.equal(evalFn({ following: 200, followers: 50, iFollow: true, followsMe: false }, 'old48.bsky.social'), 'match', `${label}: AND match`);
+    assert.equal(evalFn({ following: 50, followers: 50, iFollow: true, followsMe: false }, 'old48.bsky.social'), 'hide', `${label}: AND fails following`);
+    assert.equal(evalFn({ iFollow: true, followsMe: false }, 'old48.bsky.social'), 'pending', `${label}: AND pending when F missing`);
+    assert.equal(evalFn({ iFollow: true, followsMe: true }, 'old48.bsky.social'), 'hide', `${label}: mutual rejects early without F`);
+    assert.equal(evalFn({ iFollow: true, followsMe: false }, 'fresh.bsky.social'), 'hide', `${label}: short oneway rejects early without F`);
+
+    // 2. Instagram (非 Bluesky): フォロー日時未記録ユーザーは followsMe 未取得でも即座に hide（無駄な API 取得を防ぐ）
+    const igStorage = {
+      'omnisns_followed_at_v1_instagram_www.instagram.com': JSON.stringify({
+        ig_old: now - 30 * H,
+        ig_new: now - 4 * H
+      })
+    };
+    const igSandbox = makeSandbox('www.instagram.com', '/me/following/', igStorage);
+    vm.runInNewContext(js, igSandbox);
+    const igApply = igSandbox.__omniAccountFilterApplyConfig as (cfg: Record<string, unknown>) => void;
+    const igEval = igSandbox.__omniEvaluateAccountFilter as (entry: Record<string, unknown> | null, handle: string) => string;
+
+    igApply({ enabled: true, minOnewayHours: 24 });
+    assert.equal(igEval({ iFollow: true, followsMe: null }, 'ig_unrecorded'), 'hide', `${label}: IG unrecorded hides immediately`);
+    assert.equal(igEval({ iFollow: true, followsMe: null }, 'ig_new'), 'hide', `${label}: IG 4h < 24h hides immediately`);
+    assert.equal(igEval({ iFollow: true, followsMe: null }, 'ig_old'), 'pending', `${label}: IG 30h awaits followsMe`);
+    assert.equal(igEval({ iFollow: true, followsMe: false }, 'ig_old'), 'match', `${label}: IG 30h oneway matches`);
+    assert.equal(igEval({ iFollow: true, followsMe: true }, 'ig_old'), 'hide', `${label}: IG 30h mutual hides`);
+  }
+});
+
 

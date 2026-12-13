@@ -3566,6 +3566,40 @@ html[data-theme='light'] .bottom-af-toggle.active {
   gap: 8px;
 }
 
+.af-range-card-full {
+  grid-column: 1 / -1;
+}
+
+.af-oneway-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.af-oneway-chip {
+  border: 1px solid var(--border-color);
+  background: var(--bg-elevated, var(--bg-surface));
+  color: var(--text-secondary);
+  border-radius: 999px;
+  padding: 3px 9px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.af-oneway-chip:hover {
+  border-color: var(--accent, #159cab);
+  color: var(--text-primary);
+}
+
+.af-oneway-chip.active {
+  background: rgba(21, 156, 171, 0.2);
+  border-color: rgba(21, 156, 171, 0.85);
+  color: var(--text-primary);
+}
+
 .af-range-title {
   font-size: 12px;
   font-weight: 700;

@@ -173,7 +173,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           if (widget.onOpenAccountFilterSettings != null) ...[
             const Divider(),
             ListTile(
-              title: const Text('アカウント条件フィルタ（F / FW）'),
+              title: const Text('アカウント条件フィルタ（F / FW / 片思い）'),
               subtitle: Text(afSummary),
               trailing: const Icon(Icons.chevron_right),
               onTap: () async {

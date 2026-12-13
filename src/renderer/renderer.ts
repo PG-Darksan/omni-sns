@@ -3103,6 +3103,8 @@ function getAccountFilterSettings(): AccountFilterSettings {
     maxFollowing: typeof af?.maxFollowing === 'number' && Number.isFinite(af.maxFollowing) ? af.maxFollowing : null,
     minFollowers: typeof af?.minFollowers === 'number' && Number.isFinite(af.minFollowers) ? af.minFollowers : null,
     maxFollowers: typeof af?.maxFollowers === 'number' && Number.isFinite(af.maxFollowers) ? af.maxFollowers : null,
+    minOnewayHours: typeof af?.minOnewayHours === 'number' && Number.isFinite(af.minOnewayHours) ? af.minOnewayHours : null,
+    maxOnewayHours: typeof af?.maxOnewayHours === 'number' && Number.isFinite(af.maxOnewayHours) ? af.maxOnewayHours : null,
     followingGreaterThanFollowers: false
   };
 }
@@ -3112,7 +3114,9 @@ function hasAnyAccountFilterCondition(af: AccountFilterSettings): boolean {
     af.minFollowing != null ||
     af.maxFollowing != null ||
     af.minFollowers != null ||
-    af.maxFollowers != null
+    af.maxFollowers != null ||
+    af.minOnewayHours != null ||
+    af.maxOnewayHours != null
   );
 }
 
@@ -3136,15 +3140,31 @@ function formatAccountFilterSummary(af: AccountFilterSettings): string {
   } else if (af.maxFollowers != null) {
     parts.push(`FW ${af.maxFollowers.toLocaleString('ja-JP')}以下`);
   }
+  if (af.minOnewayHours != null && af.maxOnewayHours != null) {
+    parts.push(`片思い ${af.minOnewayHours.toLocaleString('ja-JP')}〜${af.maxOnewayHours.toLocaleString('ja-JP')}時間`);
+  } else if (af.minOnewayHours != null) {
+    parts.push(`片思い ${af.minOnewayHours.toLocaleString('ja-JP')}時間以上`);
+  } else if (af.maxOnewayHours != null) {
+    parts.push(`片思い ${af.maxOnewayHours.toLocaleString('ja-JP')}時間以下`);
+  }
   return parts.join(' · ');
 }
 
-function parseOptionalCountInput(raw: string): number | null {
+function parseOptionalCountInput(raw: string, maxBound = 1_000_000_000): number | null {
   const trimmed = raw.trim();
   if (!trimmed) return null;
   const n = Number(trimmed);
   if (!Number.isFinite(n) || n < 0) return null;
-  return Math.min(1_000_000_000, Math.floor(n));
+  return Math.min(maxBound, Math.floor(n));
+}
+
+function syncAccountFilterOnewayChips(): void {
+  const minOw = parseOptionalCountInput(el<HTMLInputElement>('af-min-oneway-hours').value, 100_000);
+  const maxOw = parseOptionalCountInput(el<HTMLInputElement>('af-max-oneway-hours').value, 100_000);
+  document.querySelectorAll<HTMLButtonElement>('[data-af-oneway-hours]').forEach((btn) => {
+    const h = Number(btn.dataset.afOnewayHours);
+    btn.classList.toggle('active', minOw === h && maxOw == null);
+  });
 }
 
 function renderAccountFilterUi(): void {
@@ -3159,7 +3179,7 @@ function renderAccountFilterUi(): void {
       ? `アカウント条件フィルタ ON（${summary} · クリックで設定 / 右クリックでOFF）`
       : summary
         ? `アカウント条件フィルタ OFF（${summary} · クリックで設定 / 右クリックでON）`
-        : 'アカウント条件フィルタ（フォロー数・フォロワー数 / クリックで設定）';
+        : 'アカウント条件フィルタ（F / FW / 片思い期間 / クリックで設定）';
 
   const pillBtn = el<HTMLButtonElement>('btn-account-filter');
   const collapsedBtn = el<HTMLButtonElement>('btn-collapsed-account-filter');
@@ -3190,7 +3210,7 @@ function renderAccountFilterUi(): void {
   } else if (summary) {
     statusText = `条件OFF（${summary}）`;
   } else {
-    statusText = 'F/FW条件フィルタ OFF';
+    statusText = '条件フィルタ OFF';
   }
   textEl.textContent = statusText;
 
@@ -3217,6 +3237,9 @@ async function openAccountFilterModal(): Promise<void> {
   el<HTMLInputElement>('af-max-following').value = af.maxFollowing != null ? String(af.maxFollowing) : '';
   el<HTMLInputElement>('af-min-followers').value = af.minFollowers != null ? String(af.minFollowers) : '';
   el<HTMLInputElement>('af-max-followers').value = af.maxFollowers != null ? String(af.maxFollowers) : '';
+  el<HTMLInputElement>('af-min-oneway-hours').value = af.minOnewayHours != null ? String(af.minOnewayHours) : '';
+  el<HTMLInputElement>('af-max-oneway-hours').value = af.maxOnewayHours != null ? String(af.maxOnewayHours) : '';
+  syncAccountFilterOnewayChips();
 
   el('account-filter-modal').classList.remove('hidden');
   renderAccountFilterUi();
@@ -3255,6 +3278,11 @@ async function saveAccountFilterModal(): Promise<void> {
   if (minFollowers != null && maxFollowers != null && minFollowers > maxFollowers) {
     [minFollowers, maxFollowers] = [maxFollowers, minFollowers];
   }
+  let minOnewayHours = parseOptionalCountInput(el<HTMLInputElement>('af-min-oneway-hours').value, 100_000);
+  let maxOnewayHours = parseOptionalCountInput(el<HTMLInputElement>('af-max-oneway-hours').value, 100_000);
+  if (minOnewayHours != null && maxOnewayHours != null && minOnewayHours > maxOnewayHours) {
+    [minOnewayHours, maxOnewayHours] = [maxOnewayHours, minOnewayHours];
+  }
   const wantEnabled = el<HTMLInputElement>('af-enabled').checked;
   const next: AccountFilterSettings = {
     enabled:
@@ -3262,11 +3290,15 @@ async function saveAccountFilterModal(): Promise<void> {
       (minFollowing != null ||
         maxFollowing != null ||
         minFollowers != null ||
-        maxFollowers != null),
+        maxFollowers != null ||
+        minOnewayHours != null ||
+        maxOnewayHours != null),
     minFollowing,
     maxFollowing,
     minFollowers,
     maxFollowers,
+    minOnewayHours,
+    maxOnewayHours,
     followingGreaterThanFollowers: false
   };
   await omniApi.updateSettings({ accountFilter: next });
@@ -3284,6 +3316,9 @@ async function clearAccountFilterSettings(): Promise<void> {
   el<HTMLInputElement>('af-max-following').value = '';
   el<HTMLInputElement>('af-min-followers').value = '';
   el<HTMLInputElement>('af-max-followers').value = '';
+  el<HTMLInputElement>('af-min-oneway-hours').value = '';
+  el<HTMLInputElement>('af-max-oneway-hours').value = '';
+  syncAccountFilterOnewayChips();
   await omniApi.updateSettings({
     accountFilter: {
       enabled: false,
@@ -3291,6 +3326,8 @@ async function clearAccountFilterSettings(): Promise<void> {
       maxFollowing: null,
       minFollowers: null,
       maxFollowers: null,
+      minOnewayHours: null,
+      maxOnewayHours: null,
       followingGreaterThanFollowers: false
     }
   });
@@ -4028,7 +4065,14 @@ function bindEvents(): void {
   el<HTMLButtonElement>('btn-af-clear').addEventListener('click', () =>
     void clearAccountFilterSettings()
   );
-  for (const id of ['af-min-following', 'af-max-following', 'af-min-followers', 'af-max-followers']) {
+  for (const id of [
+    'af-min-following',
+    'af-max-following',
+    'af-min-followers',
+    'af-max-followers',
+    'af-min-oneway-hours',
+    'af-max-oneway-hours'
+  ]) {
     el<HTMLInputElement>(id).addEventListener('keydown', (e) => {
       if (e.key === 'Enter') {
         e.preventDefault();
@@ -4036,6 +4080,30 @@ function bindEvents(): void {
       }
     });
   }
+  for (const id of ['af-min-oneway-hours', 'af-max-oneway-hours']) {
+    el<HTMLInputElement>(id).addEventListener('input', () => {
+      syncAccountFilterOnewayChips();
+    });
+  }
+  document.querySelectorAll<HTMLButtonElement>('[data-af-oneway-hours]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const h = Number(btn.dataset.afOnewayHours);
+      if (!Number.isFinite(h) || h < 0) return;
+      const minEl = el<HTMLInputElement>('af-min-oneway-hours');
+      const maxEl = el<HTMLInputElement>('af-max-oneway-hours');
+      const curMin = parseOptionalCountInput(minEl.value, 100_000);
+      const curMax = parseOptionalCountInput(maxEl.value, 100_000);
+      if (curMin === h && curMax == null) {
+        minEl.value = '';
+        maxEl.value = '';
+      } else {
+        minEl.value = String(h);
+        maxEl.value = '';
+        el<HTMLInputElement>('af-enabled').checked = true;
+      }
+      syncAccountFilterOnewayChips();
+    });
+  });
 
   // Bottom viewport margin quick adjust & Jev category filter
   el<HTMLButtonElement>('btn-bottom-inset-dec').addEventListener('click', () =>

@@ -8751,11 +8751,21 @@ class _AccountFilterSheet extends StatefulWidget {
 }
 
 class _AccountFilterSheetState extends State<_AccountFilterSheet> {
+  static const List<(int hours, String label)> _onewayQuickOptions = [
+    (12, '12時間以上'),
+    (24, '24時間以上'),
+    (48, '48時間以上'),
+    (72, '72時間以上'),
+    (168, '7日以上'),
+  ];
+
   late bool _enabled;
   late final TextEditingController _minFollowingCtrl;
   late final TextEditingController _maxFollowingCtrl;
   late final TextEditingController _minFollowersCtrl;
   late final TextEditingController _maxFollowersCtrl;
+  late final TextEditingController _minOnewayHoursCtrl;
+  late final TextEditingController _maxOnewayHoursCtrl;
 
   @override
   void initState() {
@@ -8770,6 +8780,10 @@ class _AccountFilterSheetState extends State<_AccountFilterSheet> {
         TextEditingController(text: af.minFollowers?.toString() ?? '');
     _maxFollowersCtrl =
         TextEditingController(text: af.maxFollowers?.toString() ?? '');
+    _minOnewayHoursCtrl =
+        TextEditingController(text: af.minOnewayHours?.toString() ?? '');
+    _maxOnewayHoursCtrl =
+        TextEditingController(text: af.maxOnewayHours?.toString() ?? '');
   }
 
   @override
@@ -8778,17 +8792,38 @@ class _AccountFilterSheetState extends State<_AccountFilterSheet> {
     _maxFollowingCtrl.dispose();
     _minFollowersCtrl.dispose();
     _maxFollowersCtrl.dispose();
+    _minOnewayHoursCtrl.dispose();
+    _maxOnewayHoursCtrl.dispose();
     super.dispose();
   }
 
-  int? _parseCount(String raw) {
+  int? _parseCount(String raw, [int maxVal = AccountFilterSettings.maxBound]) {
     final t = raw.trim();
     if (t.isEmpty) return null;
     final n = int.tryParse(t);
     if (n == null || n < 0) return null;
-    return n > AccountFilterSettings.maxBound
-        ? AccountFilterSettings.maxBound
-        : n;
+    return n > maxVal ? maxVal : n;
+  }
+
+  void _toggleQuickOnewayHours(int hours) {
+    final curMin = _parseCount(
+      _minOnewayHoursCtrl.text,
+      AccountFilterSettings.maxOnewayHoursBound,
+    );
+    final curMax = _parseCount(
+      _maxOnewayHoursCtrl.text,
+      AccountFilterSettings.maxOnewayHoursBound,
+    );
+    setState(() {
+      if (curMin == hours && curMax == null) {
+        _minOnewayHoursCtrl.text = '';
+        _maxOnewayHoursCtrl.text = '';
+      } else {
+        _minOnewayHoursCtrl.text = hours.toString();
+        _maxOnewayHoursCtrl.text = '';
+        _enabled = true;
+      }
+    });
   }
 
   void _save() {
@@ -8796,12 +8831,22 @@ class _AccountFilterSheetState extends State<_AccountFilterSheet> {
     final maxF = _parseCount(_maxFollowingCtrl.text);
     final minFw = _parseCount(_minFollowersCtrl.text);
     final maxFw = _parseCount(_maxFollowersCtrl.text);
+    final minOw = _parseCount(
+      _minOnewayHoursCtrl.text,
+      AccountFilterSettings.maxOnewayHoursBound,
+    );
+    final maxOw = _parseCount(
+      _maxOnewayHoursCtrl.text,
+      AccountFilterSettings.maxOnewayHoursBound,
+    );
     final next = AccountFilterSettings(
       enabled: _enabled,
       minFollowing: minF,
       maxFollowing: maxF,
       minFollowers: minFw,
       maxFollowers: maxFw,
+      minOnewayHours: minOw,
+      maxOnewayHours: maxOw,
     ).sanitized();
     Navigator.of(context).pop(next);
   }
@@ -8814,6 +8859,14 @@ class _AccountFilterSheetState extends State<_AccountFilterSheet> {
   Widget build(BuildContext context) {
     final insetBottom = MediaQuery.of(context).viewInsets.bottom;
     final scheme = Theme.of(context).colorScheme;
+    final curMinOw = _parseCount(
+      _minOnewayHoursCtrl.text,
+      AccountFilterSettings.maxOnewayHoursBound,
+    );
+    final curMaxOw = _parseCount(
+      _maxOnewayHoursCtrl.text,
+      AccountFilterSettings.maxOnewayHoursBound,
+    );
     return Padding(
       padding: EdgeInsets.fromLTRB(16, 0, 16, insetBottom + 16),
       child: SingleChildScrollView(
@@ -8822,7 +8875,7 @@ class _AccountFilterSheetState extends State<_AccountFilterSheet> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Text(
-              'アカウント条件フィルタ（F / FW）',
+              'アカウント条件フィルタ（F / FW / 片思い）',
               style: Theme.of(context)
                   .textTheme
                   .titleMedium
@@ -8830,7 +8883,7 @@ class _AccountFilterSheetState extends State<_AccountFilterSheet> {
             ),
             const SizedBox(height: 4),
             Text(
-              'フォロー中・フォロワー一覧や検索結果で、条件を満たすアカウントのみ表示します（無料・APIキー不要）',
+              'フォロー中・フォロワー一覧や検索結果で、フォロー数・フォロワー数・片思い期間の条件を満たすアカウントのみ表示します（無料・APIキー不要）',
               style: Theme.of(context)
                   .textTheme
                   .bodySmall
@@ -8933,6 +8986,76 @@ class _AccountFilterSheetState extends State<_AccountFilterSheet> {
                   ),
                 ),
               ],
+            ),
+            const SizedBox(height: 12),
+            Text(
+              '片思い期間（時間）',
+              style: Theme.of(context)
+                  .textTheme
+                  .labelLarge
+                  ?.copyWith(fontWeight: FontWeight.w700),
+            ),
+            const SizedBox(height: 6),
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    key: const ValueKey('af-sheet-min-oneway-hours'),
+                    controller: _minOnewayHoursCtrl,
+                    keyboardType: TextInputType.number,
+                    inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                    onChanged: (_) => setState(() {}),
+                    decoration: const InputDecoration(
+                      labelText: '以上（時間）',
+                      hintText: '例: 24',
+                      isDense: true,
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                ),
+                const Padding(
+                  padding: EdgeInsets.symmetric(horizontal: 8),
+                  child: Text('〜'),
+                ),
+                Expanded(
+                  child: TextField(
+                    key: const ValueKey('af-sheet-max-oneway-hours'),
+                    controller: _maxOnewayHoursCtrl,
+                    keyboardType: TextInputType.number,
+                    inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                    onChanged: (_) => setState(() {}),
+                    decoration: const InputDecoration(
+                      labelText: '以下（時間）',
+                      hintText: '指定なし',
+                      isDense: true,
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                for (final opt in _onewayQuickOptions)
+                  ChoiceChip(
+                    key: ValueKey('af-sheet-oneway-quick-${opt.$1}'),
+                    label: Text(opt.$2),
+                    selected: curMinOw == opt.$1 && curMaxOw == null,
+                    visualDensity: VisualDensity.compact,
+                    onSelected: (_) => _toggleQuickOnewayHours(opt.$1),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Text(
+              '※ 片思い期間を指定すると、フォロー日時を記録済みの片思い中アカウントのみ表示します（Blueskyは自動で日時を取得）',
+              style: Theme.of(context)
+                  .textTheme
+                  .bodySmall
+                  ?.copyWith(color: scheme.onSurfaceVariant, fontSize: 11),
             ),
             const SizedBox(height: 14),
             Row(

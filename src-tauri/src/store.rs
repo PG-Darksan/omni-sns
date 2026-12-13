@@ -3212,6 +3212,8 @@ mod tests {
                 max_following: Some(100),
                 min_followers: Some(50),
                 max_followers: None,
+                min_oneway_hours: Some(72),
+                max_oneway_hours: Some(24),
                 following_greater_than_followers: true,
             }),
             ..Default::default()
@@ -3221,6 +3223,8 @@ mod tests {
         assert_eq!(saved.min_following, Some(100));
         assert_eq!(saved.max_following, Some(500));
         assert_eq!(saved.min_followers, Some(50));
+        assert_eq!(saved.min_oneway_hours, Some(24));
+        assert_eq!(saved.max_oneway_hours, Some(72));
         assert!(!saved.following_greater_than_followers);
 
         let js_payload = saved.to_js_payload();
@@ -3228,6 +3232,8 @@ mod tests {
         assert_eq!(js_payload["minFollowing"], serde_json::json!(100));
         assert_eq!(js_payload["maxFollowing"], serde_json::json!(500));
         assert_eq!(js_payload["minFollowers"], serde_json::json!(50));
+        assert_eq!(js_payload["minOnewayHours"], serde_json::json!(24));
+        assert_eq!(js_payload["maxOnewayHours"], serde_json::json!(72));
         assert_eq!(
             js_payload["followingGreaterThanFollowers"],
             serde_json::json!(false)
@@ -3235,6 +3241,18 @@ mod tests {
 
         let reloaded = ConfigStore::new(config_path);
         assert_eq!(reloaded.get_settings().account_filter, saved);
+
+        // 片思い期間単独の条件でも is_active() が true になり、上限クランプも効く
+        let oneway_only = AccountFilterSettings {
+            enabled: true,
+            min_oneway_hours: Some(24),
+            max_oneway_hours: Some(999_999),
+            ..Default::default()
+        }
+        .sanitized();
+        assert!(oneway_only.is_active());
+        assert_eq!(oneway_only.min_oneway_hours, Some(24));
+        assert_eq!(oneway_only.max_oneway_hours, Some(100_000));
 
         let _ = fs::remove_dir_all(&tmp_dir);
     }

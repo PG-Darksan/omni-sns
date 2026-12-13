@@ -163,6 +163,10 @@ pub struct AccountFilterSettings {
     pub min_followers: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_followers: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min_oneway_hours: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_oneway_hours: Option<u32>,
     pub following_greater_than_followers: bool,
 }
 
@@ -172,6 +176,8 @@ impl AccountFilterSettings {
             || self.max_following.is_some()
             || self.min_followers.is_some()
             || self.max_followers.is_some()
+            || self.min_oneway_hours.is_some()
+            || self.max_oneway_hours.is_some()
     }
 
     pub fn is_active(&self) -> bool {
@@ -180,10 +186,13 @@ impl AccountFilterSettings {
 
     pub fn sanitized(mut self) -> Self {
         const MAX_COUNT: u32 = 1_000_000_000;
+        const MAX_ONEWAY_HOURS: u32 = 100_000;
         self.min_following = self.min_following.map(|v| v.min(MAX_COUNT));
         self.max_following = self.max_following.map(|v| v.min(MAX_COUNT));
         self.min_followers = self.min_followers.map(|v| v.min(MAX_COUNT));
         self.max_followers = self.max_followers.map(|v| v.min(MAX_COUNT));
+        self.min_oneway_hours = self.min_oneway_hours.map(|v| v.min(MAX_ONEWAY_HOURS));
+        self.max_oneway_hours = self.max_oneway_hours.map(|v| v.min(MAX_ONEWAY_HOURS));
         if let (Some(lo), Some(hi)) = (self.min_following, self.max_following) {
             if lo > hi {
                 self.min_following = Some(hi);
@@ -194,6 +203,12 @@ impl AccountFilterSettings {
             if lo > hi {
                 self.min_followers = Some(hi);
                 self.max_followers = Some(lo);
+            }
+        }
+        if let (Some(lo), Some(hi)) = (self.min_oneway_hours, self.max_oneway_hours) {
+            if lo > hi {
+                self.min_oneway_hours = Some(hi);
+                self.max_oneway_hours = Some(lo);
             }
         }
         self.following_greater_than_followers = false;
@@ -210,6 +225,8 @@ impl AccountFilterSettings {
             "maxFollowing": self.max_following,
             "minFollowers": self.min_followers,
             "maxFollowers": self.max_followers,
+            "minOnewayHours": self.min_oneway_hours,
+            "maxOnewayHours": self.max_oneway_hours,
             "followingGreaterThanFollowers": false,
         })
     }

@@ -2570,7 +2570,9 @@ pub const PROFILE_STATS_JS: &str = r#"(function() {
     minFollowing: null,
     maxFollowing: null,
     minFollowers: null,
-    maxFollowers: null
+    maxFollowers: null,
+    minOnewayHours: null,
+    maxOnewayHours: null
   };
   var afLastStateKey = '';
   var afActiveContextKey = '';
@@ -2591,7 +2593,9 @@ pub const PROFILE_STATS_JS: &str = r#"(function() {
     return accountFilterConfig.minFollowing !== null ||
       accountFilterConfig.maxFollowing !== null ||
       accountFilterConfig.minFollowers !== null ||
-      accountFilterConfig.maxFollowers !== null;
+      accountFilterConfig.maxFollowers !== null ||
+      accountFilterConfig.minOnewayHours !== null ||
+      accountFilterConfig.maxOnewayHours !== null;
   }
 
   function extractFetchUrl(input) {
@@ -2992,10 +2996,41 @@ pub const PROFILE_STATS_JS: &str = r#"(function() {
     persistFollowedAtNow();
   }
 
+  function getFollowedAtTs(handle) {
+    if (!handle) return 0;
+    var ts = followedAtMap[handle];
+    if (typeof ts === 'number' && isFinite(ts) && ts > 0) return ts;
+    var alias = idToHandleMap[handle] || '';
+    if (alias) {
+      ts = followedAtMap[alias];
+      if (typeof ts === 'number' && isFinite(ts) && ts > 0) return ts;
+    }
+    var did = userIdMap[handle] ? String(userIdMap[handle]).toLowerCase() : '';
+    if (did) {
+      ts = followedAtMap[did];
+      if (typeof ts === 'number' && isFinite(ts) && ts > 0) return ts;
+    }
+    return 0;
+  }
+
   function forgetFollowedAt(handle) {
-    if (!handle || !followedAtMap[handle]) return;
-    delete followedAtMap[handle];
-    persistFollowedAtNow();
+    if (!handle) return;
+    var removed = false;
+    if (followedAtMap[handle]) {
+      delete followedAtMap[handle];
+      removed = true;
+    }
+    var alias = idToHandleMap[handle] || '';
+    if (alias && followedAtMap[alias]) {
+      delete followedAtMap[alias];
+      removed = true;
+    }
+    var did = userIdMap[handle] ? String(userIdMap[handle]).toLowerCase() : '';
+    if (did && followedAtMap[did]) {
+      delete followedAtMap[did];
+      removed = true;
+    }
+    if (removed) persistFollowedAtNow();
   }
 
   function formatOnewayElapsedCompact(followedTs) {
@@ -3145,12 +3180,40 @@ pub const PROFILE_STATS_JS: &str = r#"(function() {
     return m && m[1] ? m[1].trim().toLowerCase() : '';
   }
 
+  function decodeBlueskyTidMs(rkey) {
+    if (!rkey || rkey.length !== 13) return 0;
+    var alphabet = '234567abcdefghijklmnopqrstuvwxyz';
+    var firstIdx = alphabet.indexOf(rkey.charAt(0));
+    if (firstIdx < 0 || firstIdx > 15) return 0;
+    if (alphabet.indexOf(rkey.charAt(11)) < 0 || alphabet.indexOf(rkey.charAt(12)) < 0) return 0;
+    var us = 0;
+    for (var i = 0; i < 11; i++) {
+      var v = alphabet.indexOf(rkey.charAt(i));
+      if (v < 0) return 0;
+      us = us * 32 + v;
+    }
+    var ms = Math.floor(us / 1000);
+    if (!isFinite(ms) || ms < 1640995200000 || ms > Date.now() + 86400000) return 0;
+    return ms;
+  }
+
   function bindBlueskyFollowUri(handleOrDid, uri) {
     var rkey = extractRkeyFromAtUri(uri);
     if (!rkey || !handleOrDid) return;
     var key = String(handleOrDid).trim().toLowerCase();
     var resolved = idToHandleMap[key] || normalizeHandle(key) || key;
-    if (resolved) followRkeyMap[rkey] = resolved;
+    if (resolved) {
+      followRkeyMap[rkey] = resolved;
+      var tidMs = decodeBlueskyTidMs(rkey);
+      if (tidMs > 0) {
+        if (!followedAtMap[resolved]) {
+          followedAtMap[resolved] = tidMs;
+        }
+        if (key && key !== resolved && !followedAtMap[key]) {
+          followedAtMap[key] = tidMs;
+        }
+      }
+    }
   }
 
   function resolveAliasHandle(rawHandle) {
@@ -4417,15 +4480,25 @@ pub const PROFILE_STATS_JS: &str = r#"(function() {
     var scopeRoot = document.querySelector('[role="dialog"]') || document;
     var rows = scopeRoot.querySelectorAll('[data-omni-ff-row], a[data-omni-ff-target="1"]');
     var seen = Object.create(null);
-    for (var i = 0; i < rows.length && targetHandles.length < maxBatch; i++) {
-      var h = rows[i].getAttribute('data-omni-ff-row') || rows[i].getAttribute('data-omni-ff-handle') || '';
-      if (!h || h === selfHandle || seen[h]) continue;
-      seen[h] = true;
-      var e = getStatsEntry(h);
-      if (e && e.followsMe !== null && e.iFollow !== null) continue;
-      if (relQueriedMap[h] && now - relQueriedMap[h] < 120000) continue;
-      if (!userIdMap[h] && !(platform === 'bluesky' && h.indexOf('did:') === 0)) continue;
-      targetHandles.push(h);
+    var afOn = isAccountFilterActive();
+    var passes = afOn ? 2 : 1;
+    for (var pass = 0; pass < passes && targetHandles.length < maxBatch; pass++) {
+      for (var i = 0; i < rows.length && targetHandles.length < maxBatch; i++) {
+        var rowEl = rows[i];
+        if (afOn && pass === 0) {
+          var isPend = rowEl.getAttribute('data-omni-af-state') === 'pending' ||
+            !!(rowEl.closest && rowEl.closest('[data-omni-af-state="pending"]'));
+          if (!isPend) continue;
+        }
+        var h = rowEl.getAttribute('data-omni-ff-row') || rowEl.getAttribute('data-omni-ff-handle') || '';
+        if (!h || h === selfHandle || seen[h]) continue;
+        seen[h] = true;
+        var e = getStatsEntry(h);
+        if (e && e.followsMe !== null && e.iFollow !== null) continue;
+        if (relQueriedMap[h] && now - relQueriedMap[h] < 120000) continue;
+        if (!userIdMap[h] && !(platform === 'bluesky' && h.indexOf('did:') === 0)) continue;
+        targetHandles.push(h);
+      }
     }
     var curH = getCurrentProfileHandleFromUrl();
     if (curH && curH !== selfHandle && !seen[curH] && (userIdMap[curH] || (platform === 'bluesky' && curH.indexOf('did:') === 0))) {
@@ -4475,6 +4548,7 @@ pub const PROFILE_STATS_JS: &str = r#"(function() {
         }).catch(function() {});
       }).catch(function() {}).then(function() {
         relBatchRunning = false;
+        if (isAccountFilterActive()) scheduleRenderBadges(40);
       });
       return;
     }
@@ -4505,7 +4579,10 @@ pub const PROFILE_STATS_JS: &str = r#"(function() {
           extractFromJsonObject(data);
         }).catch(function() {});
       }).catch(function() {}).then(function() {
-        setTimeout(function() { relBatchRunning = false; }, 600);
+        setTimeout(function() {
+          relBatchRunning = false;
+          if (isAccountFilterActive()) scheduleRenderBadges(40);
+        }, 600);
       });
       return;
     }
@@ -4534,7 +4611,10 @@ pub const PROFILE_STATS_JS: &str = r#"(function() {
           extractFromJsonObject(data);
         }).catch(function() {});
       }).catch(function() {}).then(function() {
-        setTimeout(function() { relBatchRunning = false; }, 500);
+        setTimeout(function() {
+          relBatchRunning = false;
+          if (isAccountFilterActive()) scheduleRenderBadges(40);
+        }, 500);
       });
     }
   }
@@ -5007,6 +5087,7 @@ pub const PROFILE_STATS_JS: &str = r#"(function() {
         else { req = Promise.resolve(); delayMs = 300; }
         var doneSingle = function() {
           delete inFlight[handle];
+          if (isAccountFilterActive()) scheduleRenderBadges(40);
           setTimeout(function() {
             activeWorkers = Math.max(0, activeWorkers - 1);
             processQueue();
@@ -5246,7 +5327,7 @@ pub const PROFILE_STATS_JS: &str = r#"(function() {
       relText = '⇄ 相互';
       relTitle = '相互フォロー中（お互いにフォローしています）';
     } else if (relKind === 'oneway') {
-      var fTs = followedAtMap[handle];
+      var fTs = getFollowedAtTs(handle);
       var elapsed = fTs ? formatOnewayElapsedCompact(fTs) : '';
       relText = elapsed ? ('→ 片思い ' + elapsed) : '→ 片思い';
       var detail = fTs ? formatOnewayElapsedDetail(fTs) : '';
@@ -6180,6 +6261,10 @@ pub const PROFILE_STATS_JS: &str = r#"(function() {
     var placements = [];
     var processedRows = typeof Set === 'function' ? new Set() : null;
     var afActive = isAccountFilterActive();
+    var afNeedsStats = afActive && (accountFilterConfig.minFollowing !== null ||
+      accountFilterConfig.maxFollowing !== null ||
+      accountFilterConfig.minFollowers !== null ||
+      accountFilterConfig.maxFollowers !== null);
     try {
       var btns = scope.querySelectorAll('button, [role="button"]');
       var maxBtns = rootScope ? 2500 : 2500;
@@ -6243,7 +6328,7 @@ pub const PROFILE_STATS_JS: &str = r#"(function() {
         var ent = getStatsEntry(handle);
         var needStats = !hasUsableStats(ent);
         var needRel = handle !== selfHandle && (!ent || ent.followsMe === null) && (!!userIdMap[handle] || (platform === 'bluesky' && handle.indexOf('did:') === 0));
-        if ((needStats || needRel) && (afActive || isInViewport(row))) {
+        if ((needStats || needRel) && (afNeedsStats || isInViewport(row))) {
           if (needStats) {
             enqueueFetch(handle, false, false);
           } else if (needRel) {
@@ -6284,7 +6369,7 @@ pub const PROFILE_STATS_JS: &str = r#"(function() {
           var cEnt = getStatsEntry(ch);
           var cNeedStats = !hasUsableStats(cEnt);
           var cNeedRel = ch !== selfHandle && (!cEnt || cEnt.followsMe === null) && (!!userIdMap[ch] || ch.indexOf('did:') === 0);
-          if ((cNeedStats || cNeedRel) && (afActive || isInViewport(card))) {
+          if ((cNeedStats || cNeedRel) && (afNeedsStats || isInViewport(card))) {
             if (cNeedStats) enqueueFetch(ch, false, false);
             else if (cNeedRel) scheduleRelBatch(160);
           }
@@ -6631,12 +6716,53 @@ pub const PROFILE_STATS_JS: &str = r#"(function() {
     var cfg = accountFilterConfig;
     var needFollowing = cfg.minFollowing !== null || cfg.maxFollowing !== null;
     var needFollowers = cfg.minFollowers !== null || cfg.maxFollowers !== null;
+    var needOneway = cfg.minOnewayHours !== null || cfg.maxOnewayHours !== null;
+    var alias = idToHandleMap[handle] || '';
+    var did = userIdMap[handle] ? String(userIdMap[handle]).toLowerCase() : '';
+    var isBusy = !!(inFlight[handle] || queuedSet[handle] || (alias && (inFlight[alias] || queuedSet[alias])));
+    var hasFailed = !!(failedMap[handle] || (alias && failedMap[alias]));
+
+    if (needOneway) {
+      var iFollow = entry && typeof entry.iFollow === 'boolean' ? entry.iFollow : (selfFollowingSet[handle] ? true : null);
+      var followsMe = entry && typeof entry.followsMe === 'boolean' ? entry.followsMe : (selfFollowersSet[handle] ? true : null);
+      if (iFollow === false || followsMe === true) return 'hide';
+
+      var fTs = getFollowedAtTs(handle);
+      var needTimestamp = (cfg.minOnewayHours !== null && cfg.minOnewayHours > 0) || cfg.maxOnewayHours !== null;
+      if (fTs > 0) {
+        var elapsedMs = Math.max(0, Date.now() - fTs);
+        if (cfg.minOnewayHours !== null && elapsedMs < cfg.minOnewayHours * 3600000) return 'hide';
+        if (cfg.maxOnewayHours !== null && elapsedMs > cfg.maxOnewayHours * 3600000) return 'hide';
+      } else if (needTimestamp && platform !== 'bluesky') {
+        return 'hide';
+      }
+
+      if (iFollow !== true || followsMe !== false) {
+        if (!canActiveFetchPlatform()) return 'hide';
+        if (hasFailed && !isBusy) return 'hide';
+        var canFetchRelBatch = (platform === 'instagram' || platform === 'bluesky' || platform === 'mastodon') &&
+          !!(userIdMap[handle] || (platform === 'bluesky' && handle.indexOf('did:') === 0));
+        var relAlreadyQueried = !!(relQueriedMap[handle] || (alias && relQueriedMap[alias]) || (did && relQueriedMap[did]));
+        if (canFetchRelBatch) {
+          if (platform === 'bluesky' && !selfDid && !selfHandle && !selfDidFetchStarted && hasUsableStats(entry)) {
+            return 'hide';
+          }
+          if (relAlreadyQueried && !relBatchRunning && !isBusy) return 'hide';
+          return 'pending';
+        }
+        if (hasUsableStats(entry)) {
+          if (!isBusy) return 'hide';
+          return 'pending';
+        }
+        return 'pending';
+      }
+
+      if (needTimestamp && fTs <= 0) return 'hide';
+    }
+
     var hasFollowing = !!(entry && typeof entry.following === 'number');
     var hasFollowers = !!(entry && typeof entry.followers === 'number');
     if ((needFollowing && !hasFollowing) || (needFollowers && !hasFollowers)) {
-      var alias = idToHandleMap[handle] || '';
-      var isBusy = !!(inFlight[handle] || queuedSet[handle] || (alias && (inFlight[alias] || queuedSet[alias])));
-      var hasFailed = !!(failedMap[handle] || (alias && failedMap[alias]));
       if (hasFailed && !isBusy) return 'hide';
       return 'pending';
     }
@@ -6830,7 +6956,22 @@ pub const PROFILE_STATS_JS: &str = r#"(function() {
       var entry = getStatsEntry(handle);
       var state = evaluateAccountFilter(entry, handle);
       if (state === 'pending') {
-        enqueueFetch(handle, false, false);
+        var needStatsForFilter = accountFilterConfig.minFollowing !== null ||
+          accountFilterConfig.maxFollowing !== null ||
+          accountFilterConfig.minFollowers !== null ||
+          accountFilterConfig.maxFollowers !== null;
+        var needOnewayRel = (accountFilterConfig.minOnewayHours !== null || accountFilterConfig.maxOnewayHours !== null) &&
+          (!entry || entry.followsMe === null || entry.iFollow === null);
+        var hasRelBatchId = (platform === 'instagram' || platform === 'bluesky' || platform === 'mastodon') &&
+          !!(userIdMap[handle] || (platform === 'bluesky' && handle.indexOf('did:') === 0));
+        if (needOnewayRel && hasRelBatchId) {
+          scheduleRelBatch(80);
+          if (needStatsForFilter && !hasUsableStats(entry)) {
+            enqueueFetch(handle, false, false);
+          }
+        } else {
+          enqueueFetch(handle, false, false);
+        }
         pending++;
       } else if (state === 'hide') {
         hidden++;
@@ -6873,6 +7014,13 @@ pub const PROFILE_STATS_JS: &str = r#"(function() {
     return Math.min(1000000000, Math.floor(n));
   }
 
+  function sanitizeAfHoursBound(val) {
+    if (val === null || val === undefined || val === '') return null;
+    var n = Number(val);
+    if (!isFinite(n) || n < 0) return null;
+    return Math.min(100000, Math.floor(n));
+  }
+
   window.__omniAccountFilterApplyConfig = function(cfg) {
     if (!cfg || typeof cfg !== 'object') return;
     var minF = sanitizeAfBound(cfg.minFollowing);
@@ -6881,12 +7029,17 @@ pub const PROFILE_STATS_JS: &str = r#"(function() {
     var minFw = sanitizeAfBound(cfg.minFollowers);
     var maxFw = sanitizeAfBound(cfg.maxFollowers);
     if (minFw !== null && maxFw !== null && minFw > maxFw) { var tmp2 = minFw; minFw = maxFw; maxFw = tmp2; }
+    var minOw = sanitizeAfHoursBound(cfg.minOnewayHours);
+    var maxOw = sanitizeAfHoursBound(cfg.maxOnewayHours);
+    if (minOw !== null && maxOw !== null && minOw > maxOw) { var tmp3 = minOw; minOw = maxOw; maxOw = tmp3; }
     accountFilterConfig = {
       enabled: !!cfg.enabled,
       minFollowing: minF,
       maxFollowing: maxF,
       minFollowers: minFw,
-      maxFollowers: maxFw
+      maxFollowers: maxFw,
+      minOnewayHours: minOw,
+      maxOnewayHours: maxOw
     };
     afLastStateKey = '';
     afReachedEnd = false;
