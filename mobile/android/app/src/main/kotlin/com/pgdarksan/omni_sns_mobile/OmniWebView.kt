@@ -7375,7 +7375,6 @@ class OmniWebViewManager(
   var IGNORE_SUB = /(がフォロー中|Followed by|フォロワー\s*[\d,.万億kKmM]+|フォロー中\s*[\d,.万億kKmM]+|F[\d,.万億kKmM]+\/FW[\d,.万億kKmM]+|件の投稿|Followers\s*[\d,.kKmM]+|⇄\s*相互|→\s*片思い(?:\s*\d+(?:分|時間))?|←\s*フォロワー)/i;
   var FOLLOW_HEADER = /^(?:[\d,.万億kKmM]+\s*(?:人|人の)?\s*)?(フォロワー|フォロー中|共通のフォロワー|友達|Followers|Following|Follows|Mutual|Mutual followers|Friends|アカウント|ユーザー|People|Accounts)(?:\s*[\d,.万億kKmM人件]+)?${'$'}/i;
   var NON_FOLLOW_TAB = /^(おすすめ|Suggested|投稿|Posts|メディア|Media|いいね|Likes)${'$'}/i;
-  var AVATAR_SIZE = 320;
   var MIN_VISIBLE_MATCHES = 12;
   var PULSE_COOLDOWN_MS = 850;
   var MAX_EMPTY_PULSES = 5;
@@ -7385,13 +7384,10 @@ class OmniWebViewManager(
   var pendingQueue = new Map();
   var inflight = new Set();
   var failCounts = new Map();
-  var hookedImages = new WeakSet();
   var pendingRequests = new Map();
   var reqSeq = 0;
   var configEpoch = 0;
 
-  var avatarCanvas = null;
-  var avatarCtx = null;
   var enabled = false;
   var currentCategory = '';
   var timer = null;
@@ -7568,37 +7564,26 @@ class OmniWebViewManager(
     return clean;
   }
 
-  function enqueueCandidate(u, key, n, bio, img, b64, fmt) {
+  function enqueueCandidate(u, key, n, bio) {
     if (!u || !key) return;
+    if (judged.has(key)) return;
+    if (inflight.has(key)) return;
+    if ((failCounts.get(key) || 0) >= 3) return;
     var apiEntry = apiUsers.get(key);
     var mergedName = n || (apiEntry ? apiEntry.n : '') || '';
     var mergedBio = bio || (apiEntry ? apiEntry.bio : '') || '';
-    var mergedImg = img || (apiEntry ? apiEntry.img : '') || '';
-    var hasImg = !!(mergedImg || b64);
-    var cached = judged.get(key);
-    if (cached !== undefined && (cached.hasImg || !hasImg)) return;
-    if (inflight.has(key)) return;
-    if ((failCounts.get(key) || 0) >= 3) return;
 
     var existing = pendingQueue.get(key);
     if (existing) {
       if (!existing.n && mergedName) existing.n = mergedName;
       if (!existing.bio && mergedBio) existing.bio = mergedBio;
-      if (!existing.img && mergedImg) existing.img = mergedImg;
-      if (!existing.b64 && b64) {
-        existing.b64 = b64;
-        existing.fmt = fmt;
-      }
       return;
     }
     pendingQueue.set(key, {
       u: u,
       key: key,
       n: mergedName,
-      bio: mergedBio,
-      img: mergedImg,
-      b64: b64 || '',
-      fmt: fmt || ''
+      bio: mergedBio
     });
   }
 
@@ -7733,7 +7718,7 @@ class OmniWebViewManager(
         foundByKey.forEach(function(usr) {
           if (ctxNow.owner && usr.key === ctxNow.owner) return;
           seenInContext.add(usr.key);
-          enqueueCandidate(usr.u, usr.key, usr.n, usr.bio, usr.img, '', '');
+          enqueueCandidate(usr.u, usr.key, usr.n, usr.bio);
         });
         pumpQueue();
       }
@@ -8128,67 +8113,6 @@ class OmniWebViewManager(
     return { n: name, bio: bio };
   }
 
-  function findAvatarImg(row, uLower) {
-    var imgs = row.querySelectorAll('img');
-    var fallback = null;
-    for (var i = 0; i < imgs.length; i++) {
-      var img = imgs[i];
-      var src = img.currentSrc || img.getAttribute('src') || '';
-      if (!src || src.indexOf('data:image/svg') === 0) continue;
-      var w = img.naturalWidth || img.width || img.clientWidth || 0;
-      var h = img.naturalHeight || img.height || img.clientHeight || 0;
-      if (w > 0 && w < 22 && h > 0 && h < 22) continue;
-      var alt = (img.getAttribute('alt') || '').toLowerCase();
-      if (alt.indexOf('プロフィール') >= 0 || alt.indexOf('profile') >= 0 || alt.indexOf('avatar') >= 0 || alt.indexOf(uLower) >= 0) {
-        return img;
-      }
-      if (!fallback) fallback = img;
-    }
-    return fallback;
-  }
-
-  function extractAvatar(row, uLower) {
-    var apiEntry = apiUsers.get(uLower);
-    var apiImgUrl = apiEntry ? apiEntry.img : '';
-    var img = findAvatarImg(row, uLower);
-    if (!img) return { url: apiImgUrl, b64: '', fmt: '' };
-    var url = img.currentSrc || img.getAttribute('src') || apiImgUrl || '';
-    if (!img.complete && !hookedImages.has(img)) {
-      hookedImages.add(img);
-      img.addEventListener('load', function() { scheduleScan(60); }, { once: true });
-    }
-    if (img.complete && img.naturalWidth >= 22 && img.naturalHeight >= 22) {
-      try {
-        if (!avatarCanvas) {
-          avatarCanvas = document.createElement('canvas');
-          avatarCanvas.width = AVATAR_SIZE;
-          avatarCanvas.height = AVATAR_SIZE;
-          avatarCtx = avatarCanvas.getContext('2d', { willReadFrequently: false });
-        }
-        if (avatarCtx) {
-          avatarCtx.fillStyle = '#ffffff';
-          avatarCtx.fillRect(0, 0, AVATAR_SIZE, AVATAR_SIZE);
-          var sw = img.naturalWidth;
-          var sh = img.naturalHeight;
-          var scale = Math.max(AVATAR_SIZE / sw, AVATAR_SIZE / sh);
-          var dw = sw * scale;
-          var dh = sh * scale;
-          var dx = (AVATAR_SIZE - dw) / 2;
-          var dy = (AVATAR_SIZE - dh) / 2;
-          avatarCtx.drawImage(img, dx, dy, dw, dh);
-          var dataUrl = avatarCanvas.toDataURL('image/jpeg', 0.82);
-          var comma = dataUrl.indexOf(',');
-          if (comma > 0) {
-            return { url: url, b64: dataUrl.slice(comma + 1), fmt: 'jpg' };
-          }
-        }
-      } catch (_) {
-        // CORS 制約時は url をホスト側へ渡して直接ダウンロード・320x320 化する
-      }
-    }
-    return { url: url, b64: '', fmt: '' };
-  }
-
   function applyRowJudgment(row, matched) {
     row.removeAttribute('data-omni-jev-pending');
     if (matched) {
@@ -8441,7 +8365,7 @@ class OmniWebViewManager(
         }
 
         var payload = batch.map(function(x) {
-          return { u: x.u, n: x.n, bio: x.bio, img: x.img, b64: x.b64, fmt: x.fmt, p: PLATFORM };
+          return { u: x.u, n: x.n, bio: x.bio, p: PLATFORM };
         });
         var res = await requestCheckBatch(payload);
         if (myEpoch !== configEpoch) break;
@@ -8451,7 +8375,7 @@ class OmniWebViewManager(
           var it = batch[j];
           inflight.delete(it.key);
           if (res && typeof res === 'object' && Object.prototype.hasOwnProperty.call(res, it.u)) {
-            judged.set(it.key, { matched: !!res[it.u], hasImg: !!(it.img || it.b64) });
+            judged.set(it.key, { matched: !!res[it.u] });
             failCounts.delete(it.key);
           } else if (enabled) {
             var fails = (failCounts.get(it.key) || 0) + 1;
@@ -8547,18 +8471,10 @@ class OmniWebViewManager(
       var cached = judged.get(uLowerKey);
       if (cached !== undefined) {
         applyRowJudgment(row, cached.matched);
-        if (!cached.hasImg) {
-          var av2 = extractAvatar(row, uLowerKey);
-          if (av2.url || av2.b64) {
-            var meta2 = extractDisplayNameAndBio(row, uLowerKey);
-            enqueueCandidate(ent.username, uLowerKey, meta2.n, meta2.bio, av2.url, av2.b64, av2.fmt);
-          }
-        }
       } else {
         var meta = extractDisplayNameAndBio(row, uLowerKey);
-        var av = extractAvatar(row, uLowerKey);
         row.setAttribute('data-omni-jev-pending', '1');
-        enqueueCandidate(ent.username, uLowerKey, meta.n, meta.bio, av.url, av.b64, av.fmt);
+        enqueueCandidate(ent.username, uLowerKey, meta.n, meta.bio);
       }
     });
 

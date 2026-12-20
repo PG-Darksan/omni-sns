@@ -113,8 +113,8 @@
             id="btn-collapsed-jev"
             type="button"
             class="tool-btn jev-pill jev-icon-btn accountbar-collapsed-only"
-            title="Jev 分類フィルタ（クリックで設定・分類変更 / 右クリックでON・OFF切替）"
-            aria-label="Jev 分類フィルタ"
+            title="分類フィルタ（クリックで設定・分類変更 / 右クリックでON・OFF切替）"
+            aria-label="分類フィルタ"
           >
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/></svg>
           </button>
@@ -185,8 +185,8 @@
             id="btn-jev-filter"
             type="button"
             class="tool-btn jev-pill jev-icon-btn"
-            title="Jev 分類フィルタ（クリックで分類入力・設定 / 右クリックでON・OFF切替）"
-            aria-label="Jev 分類フィルタ"
+            title="分類フィルタ（クリックで分類入力・設定 / 右クリックでON・OFF切替）"
+            aria-label="分類フィルタ"
           >
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/></svg>
           </button>
@@ -266,7 +266,7 @@
         </div>
       </main>
 
-      <!-- 表示領域の下余白バー（画面下端の入力欄を引き上げつつ、Jev 分類フィルタ状況・費用と下余白調整を表示） -->
+      <!-- 表示領域の下余白バー（画面下端の入力欄を引き上げつつ、分類フィルタ状況と下余白調整を表示） -->
       <footer id="viewport-bottom-bar" class="viewport-bottom-bar">
         <div class="bottom-bar-left">
           <button id="btn-bottom-af-toggle" type="button" class="bottom-af-toggle" title="アカウント条件フィルタ（フォロー数・フォロワー数）の ON / OFF を切り替え">条件OFF</button>
@@ -274,12 +274,10 @@
             <span id="bottom-af-text">条件フィルタ OFF</span>
           </button>
           <span class="bottom-bar-sep" aria-hidden="true">|</span>
-          <button id="btn-bottom-jev-toggle" type="button" class="bottom-jev-toggle" title="Jev 分類フィルタの ON / OFF を切り替え">OFF</button>
-          <button id="btn-bottom-jev-open" type="button" class="bottom-jev-status" title="クリックで Jev 分類フィルタ設定・自由分類入力を開く">
-            <span id="bottom-jev-text">Jev 分類フィルタ OFF（分類: 女の子）· 費用 $0 (¥0)</span>
+          <button id="btn-bottom-jev-toggle" type="button" class="bottom-jev-toggle" title="分類フィルタの ON / OFF を切り替え">OFF</button>
+          <button id="btn-bottom-jev-open" type="button" class="bottom-jev-status" title="クリックで分類フィルタの設定・分類入力を開く">
+            <span id="bottom-jev-text">分類フィルタ OFF（分類: 女の子）</span>
           </button>
-          <span id="bottom-jev-error" class="bottom-jev-error hidden"></span>
-          <button id="btn-bottom-jev-error-dismiss" type="button" class="bottom-mini-btn hidden" title="エラー表示を閉じる">✕</button>
         </div>
         <div class="bottom-bar-right">
           <span class="bottom-inset-label">下余白 <strong id="bottom-inset-val">44</strong>px</span>
@@ -856,7 +854,7 @@
         </div>
 
         <p class="af-hint">
-          ※ 指定した条件はすべて AND（全条件一致）で絞り込まれます。片思い期間を指定するとフォロー日時記録済みの片思い中アカウントのみ対象になります（Blueskyは自動で日時を取得）。条件を満たすユーザーが揃うまで自動で取得・次ページ読み込みを行い、Jev AI分類フィルタとも併用できます。
+          ※ 指定した条件はすべて AND（全条件一致）で絞り込まれます。片思い期間を指定するとフォロー日時記録済みの片思い中アカウントのみ対象になります（Blueskyは自動で日時を取得）。条件を満たすユーザーが揃うまで自動で取得・次ページ読み込みを行い、分類フィルタとも併用できます。
         </p>
       </div>
       <div class="modal-footer modal-footer-between">
@@ -869,34 +867,24 @@
     </div>
   </div>
 
-  <!-- Jev 自由入力分類フィルタ設定モーダル -->
+  <!-- 分類フィルタ設定モーダル（判定は端末内のみ・通信なし） -->
   <div id="jev-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="jev-modal-title">
     <div class="modal-dialog modal-md jev-modal-dialog">
       <div class="modal-header">
         <div>
-          <h2 id="jev-modal-title">Jev 分類フィルタ</h2>
-          <p class="modal-subtitle">フォロー中・フォロワー一覧のアイコン画像と名前・自己紹介を Jev（TypeSafe AI）で判定し、入力した分類に一致するアカウントだけを表示します</p>
+          <h2 id="jev-modal-title">分類フィルタ</h2>
+          <p class="modal-subtitle">フォロー中・フォロワー一覧の名前・ユーザー名・自己紹介をこの端末内で判定し、入力した分類に一致するアカウントだけを表示します（通信・費用なし）</p>
         </div>
         <button id="btn-close-jev" type="button" class="btn-icon" aria-label="閉じる">✕</button>
       </div>
       <div class="jev-modal-body">
-        <div class="jev-cost-card">
-          <div class="jev-cost-head">
-            <span class="jev-cost-title">Jev 利用費用</span>
-            <button id="btn-jev-reset-usage" type="button" class="btn-secondary btn-xs">費用をリセット</button>
-          </div>
-          <div class="jev-cost-main" id="jev-cost-total">累計: $0 (¥0)</div>
-          <div class="jev-cost-sub" id="jev-cost-session">今回の起動中: $0 (¥0)</div>
-          <div class="jev-cost-meta" id="jev-cost-meta">通信 0回 · 判定 0件 · 入力 0 tok · キャッシュ 0件（$0.042/100万tok・出力無料）</div>
-        </div>
-
         <label class="form-field">
-          <span>表示したい分類（自由入力）</span>
+          <span>表示したい分類</span>
           <input
             id="jev-category-input"
             type="text"
             class="input-field"
-            placeholder="例: 女の子、カフェ・グルメ、イラスト、大学生、猫…"
+            placeholder="例: 女の子、カフェ・グルメ、イラスト、猫…"
             maxlength="60"
             autocomplete="off"
           />
@@ -907,39 +895,17 @@
           <div id="jev-category-chips" class="jev-chips"></div>
         </div>
 
+        <p id="jev-mode-hint" class="jev-mode-hint"></p>
+
         <label class="form-field checkbox-field jev-enable-row">
           <input id="jev-enabled" type="checkbox" class="toggle-check" />
           <span>この分類に一致するアカウントのみ表示する</span>
         </label>
 
-        <label class="form-field">
-          <span>TypeSafe API キー</span>
-          <div class="jev-key-row">
-            <input
-              id="jev-api-key"
-              type="password"
-              class="input-field"
-              placeholder="Bearer トークンを入力（この端末内にのみ保存）"
-              autocomplete="off"
-            />
-            <button id="btn-jev-toggle-key" type="button" class="btn-secondary btn-xs">表示</button>
-          </div>
+        <label class="form-field checkbox-field jev-unknown-row">
+          <input id="jev-show-unknown" type="checkbox" class="toggle-check" />
+          <span>判定できないアカウントも表示する（「女の子」のときだけ有効。名前などから男女を判断できない人を隠さずに残します）</span>
         </label>
-
-        <div class="jev-threshold-box">
-          <div class="jev-threshold-head">
-            <span>一致判定のしきい値: <strong id="jev-threshold-val">55</strong>%</span>
-            <span id="jev-threshold-hint" class="jev-threshold-hint">標準</span>
-          </div>
-          <input id="jev-threshold" type="range" min="40" max="85" step="5" value="55" />
-        </div>
-
-        <div class="jev-actions-row">
-          <button id="btn-jev-test" type="button" class="btn-secondary btn-xs">接続テスト</button>
-          <button id="btn-jev-clear-cache" type="button" class="btn-secondary btn-xs">判定キャッシュを消去</button>
-        </div>
-
-        <div id="jev-test-result" class="jev-test-result hidden"></div>
       </div>
       <div class="modal-footer modal-footer-between">
         <button id="btn-jev-cancel" type="button" class="btn-secondary">キャンセル</button>

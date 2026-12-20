@@ -3197,19 +3197,6 @@ html[data-theme='light'] .bottom-jev-toggle.active {
   background: var(--bg-surface-hover);
 }
 
-.bottom-jev-error {
-  font-size: 11px;
-  color: #f87171;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  max-width: 260px;
-}
-
-html[data-theme='light'] .bottom-jev-error {
-  color: #dc2626;
-}
-
 .bottom-inset-label {
   font-size: 11px;
   color: var(--text-muted);
@@ -3274,48 +3261,6 @@ html[data-theme='light'] .jev-pill.jev-active {
   overflow-y: auto;
 }
 
-.jev-cost-card {
-  background: var(--bg-surface);
-  border: 1px solid var(--border-color);
-  border-radius: var(--radius-md);
-  padding: 10px 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-}
-
-.jev-cost-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.jev-cost-title {
-  font-size: 11.5px;
-  font-weight: 700;
-  color: var(--text-secondary);
-}
-
-.jev-cost-main {
-  font-size: 14px;
-  font-weight: 700;
-  color: var(--text-primary);
-  font-variant-numeric: tabular-nums;
-}
-
-.jev-cost-sub {
-  font-size: 11.5px;
-  color: var(--text-secondary);
-  font-variant-numeric: tabular-nums;
-}
-
-.jev-cost-meta {
-  font-size: 10.5px;
-  color: var(--text-muted);
-  line-height: 1.4;
-}
-
 .jev-chips-wrap {
   display: flex;
   flex-direction: column;
@@ -3371,69 +3316,26 @@ html[data-theme='light'] .jev-chip.active {
   font-weight: 600;
 }
 
-.jev-key-row {
+.jev-unknown-row {
   display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.jev-key-row .input-field {
-  flex: 1;
-  min-width: 0;
-}
-
-.jev-threshold-box {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.jev-threshold-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
+  align-items: flex-start;
+  gap: 8px;
   font-size: 12px;
+  line-height: 1.5;
   color: var(--text-secondary);
 }
 
-.jev-threshold-hint {
-  font-size: 11px;
+.jev-unknown-row.is-disabled {
+  opacity: 0.5;
+}
+
+.jev-mode-hint {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.5;
   color: var(--text-muted);
 }
 
-.jev-actions-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.jev-test-result {
-  font-size: 12px;
-  line-height: 1.5;
-  padding: 8px 10px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border-color);
-  background: var(--bg-surface);
-}
-
-.jev-test-result.ok {
-  border-color: rgba(34, 197, 94, 0.45);
-  color: #4ade80;
-}
-
-.jev-test-result.err {
-  border-color: rgba(239, 68, 68, 0.45);
-  color: #f87171;
-}
-
-html[data-theme='light'] .jev-test-result.ok {
-  color: #15803d;
-}
-
-html[data-theme='light'] .jev-test-result.err {
-  color: #dc2626;
-}
 
 /* ==================== Account Condition Filter (F/FW) ==================== */
 .af-pill.af-active {

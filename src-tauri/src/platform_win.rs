@@ -352,202 +352,6 @@ pub fn winhttp_json_request(
     }
 }
 
-/// WinHTTP を使って任意の HTTP(S) URL へ GET / POST リクエストを送り、生バイト列を返す（Jev API / アイコン取得用）。
-pub fn winhttp_request_bytes(
-    method: &str,
-    url_str: &str,
-    headers: &[(&str, &str)],
-    body: Option<&[u8]>,
-    timeout_ms: i32,
-) -> Result<(u16, Vec<u8>), String> {
-    let parsed = url::Url::parse(url_str).map_err(|e| format!("URL解析エラー: {e}"))?;
-    let is_https = parsed.scheme() == "https";
-    if !is_https && parsed.scheme() != "http" {
-        return Err("HTTP(S) 以外のスキームは使用できません".to_string());
-    }
-    let host = parsed
-        .host_str()
-        .ok_or_else(|| "ホスト名が空です".to_string())?;
-    let port = parsed.port_or_known_default().unwrap_or(if is_https { 443 } else { 80 });
-    let mut path_and_query = parsed.path().to_string();
-    if path_and_query.is_empty() {
-        path_and_query.push('/');
-    }
-    if let Some(q) = parsed.query() {
-        path_and_query.push('?');
-        path_and_query.push_str(q);
-    }
-
-    let ua = HSTRING::from("MultiDock/1.8");
-    let host_h = HSTRING::from(host);
-    let method_h = HSTRING::from(method);
-    let path_h = HSTRING::from(path_and_query.as_str());
-
-    let mut header_str = String::new();
-    let mut has_auth_header = false;
-    for (k, v) in headers {
-        if k.is_empty()
-            || has_crlf_or_nul(k)
-            || has_crlf_or_nul(v)
-            || k.bytes().any(|b| b <= 0x20 || b >= 0x7F || b == b':')
-            || v.bytes().any(|b| b < 0x20 || b == 0x7F)
-        {
-            return Err("不正な HTTP ヘッダーが含まれています".to_string());
-        }
-        if k.eq_ignore_ascii_case("authorization") {
-            has_auth_header = true;
-        }
-        header_str.push_str(k);
-        header_str.push_str(": ");
-        header_str.push_str(v);
-        header_str.push_str("\r\n");
-    }
-    let header_wide: Vec<u16> = header_str.encode_utf16().collect();
-    let body_bytes = body.unwrap_or(&[]);
-    let tmo = timeout_ms.clamp(2000, 60000);
-
-    unsafe {
-        let session = WinHttpOpen(
-            &ua,
-            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-            PCWSTR::null(),
-            PCWSTR::null(),
-            0,
-        );
-        if session.is_null() {
-            return Err("WinHttpOpen に失敗しました".to_string());
-        }
-        let _ = WinHttpSetTimeouts(session, tmo, tmo, tmo, tmo);
-
-        let connect = WinHttpConnect(session, &host_h, port, 0);
-        if connect.is_null() {
-            let _ = WinHttpCloseHandle(session);
-            return Err("WinHttpConnect に失敗しました".to_string());
-        }
-
-        let flags = if is_https {
-            WINHTTP_FLAG_SECURE
-        } else {
-            windows::Win32::Networking::WinHttp::WINHTTP_OPEN_REQUEST_FLAGS(0)
-        };
-        let req = WinHttpOpenRequest(
-            connect,
-            &method_h,
-            &path_h,
-            PCWSTR::null(),
-            PCWSTR::null(),
-            std::ptr::null(),
-            flags,
-        );
-        if req.is_null() {
-            let _ = WinHttpCloseHandle(connect);
-            let _ = WinHttpCloseHandle(session);
-            return Err("WinHttpOpenRequest に失敗しました".to_string());
-        }
-
-        // リダイレクトによる内部ネットワーク遷移（SSRF）や Authorization 漏洩を防ぐため自動追従を無効化
-        let _ = has_auth_header;
-        {
-            let redirect_policy: u32 = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
-            if WinHttpSetOption(
-                Some(req),
-                WINHTTP_OPTION_REDIRECT_POLICY,
-                Some(&redirect_policy.to_ne_bytes()),
-            )
-            .is_err()
-            {
-                let _ = WinHttpCloseHandle(req);
-                let _ = WinHttpCloseHandle(connect);
-                let _ = WinHttpCloseHandle(session);
-                return Err("WinHttpSetOption に失敗しました".to_string());
-            }
-        }
-
-        let headers_opt = if header_wide.is_empty() {
-            None
-        } else {
-            Some(header_wide.as_slice())
-        };
-        let opt_ptr = if body_bytes.is_empty() {
-            None
-        } else {
-            Some(body_bytes.as_ptr() as *const std::ffi::c_void)
-        };
-        let body_len = body_bytes.len() as u32;
-
-        if WinHttpSendRequest(req, headers_opt, opt_ptr, body_len, body_len, 0).is_err() {
-            let _ = WinHttpCloseHandle(req);
-            let _ = WinHttpCloseHandle(connect);
-            let _ = WinHttpCloseHandle(session);
-            return Err("HTTP 送信に失敗しました".to_string());
-        }
-
-        if WinHttpReceiveResponse(req, std::ptr::null_mut()).is_err() {
-            let _ = WinHttpCloseHandle(req);
-            let _ = WinHttpCloseHandle(connect);
-            let _ = WinHttpCloseHandle(session);
-            return Err("HTTP 応答の受信に失敗しました".to_string());
-        }
-
-        let mut status_code: u32 = 0;
-        let mut status_len = std::mem::size_of::<u32>() as u32;
-        let mut header_idx: u32 = 0;
-        let _ = WinHttpQueryHeaders(
-            req,
-            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-            PCWSTR::null(),
-            Some(&mut status_code as *mut u32 as *mut std::ffi::c_void),
-            &mut status_len,
-            &mut header_idx,
-        );
-
-        let mut response_bytes: Vec<u8> = Vec::new();
-        let mut read_err: Option<String> = None;
-        loop {
-            let mut avail: u32 = 0;
-            if WinHttpQueryDataAvailable(req, &mut avail).is_err() {
-                read_err = Some("HTTP 応答データの確認に失敗しました".to_string());
-                break;
-            }
-            if avail == 0 {
-                break;
-            }
-            let chunk_size = avail.min(65536) as usize;
-            let mut buf = vec![0u8; chunk_size];
-            let mut read: u32 = 0;
-            if WinHttpReadData(
-                req,
-                buf.as_mut_ptr() as *mut std::ffi::c_void,
-                chunk_size as u32,
-                &mut read,
-            )
-            .is_err()
-            {
-                read_err = Some("HTTP 応答の読み込みに失敗しました".to_string());
-                break;
-            }
-            if read == 0 {
-                break;
-            }
-            if response_bytes.len().saturating_add(read as usize) > 4 * 1024 * 1024 {
-                read_err = Some("HTTP 応答サイズが上限 (4MB) を超えました".to_string());
-                break;
-            }
-            response_bytes.extend_from_slice(&buf[..read as usize]);
-        }
-
-        let _ = WinHttpCloseHandle(req);
-        let _ = WinHttpCloseHandle(connect);
-        let _ = WinHttpCloseHandle(session);
-
-        if let Some(err) = read_err {
-            return Err(err);
-        }
-
-        Ok((status_code as u16, response_bytes))
-    }
-}
-
 /// インストール済み WebView2 Runtime のバージョン（例: "136.0.3240.76"）を取得する。
 pub fn get_webview2_version() -> String {
     let mut version_pwstr = PWSTR::null();
@@ -7537,7 +7341,7 @@ pub const LONG_PRESS_NEW_TAB_JS: &str = r#"(function() {
   document.addEventListener('contextmenu', maybeSuppressEvent, true);
 })();"#;
 
-/// Jev（TypeSafe System One）による自由入力分類フィルタスクリプト（全 SNS 対応 / OFF 時はゼロ負荷）。
+/// 分類フィルタスクリプト（全 SNS 対応 / OFF 時はゼロ負荷）。名前・自己紹介を集めてホストへ送り、端末内判定の結果で行を出し分ける。
 pub const JEV_FILTER_JS: &str = r#"(function() {
   if (window !== window.top) return;
   if (window.__omniJevInstalled) return;
@@ -7597,7 +7401,6 @@ pub const JEV_FILTER_JS: &str = r#"(function() {
   var IGNORE_SUB = /(がフォロー中|Followed by|フォロワー\s*[\d,.万億kKmM]+|フォロー中\s*[\d,.万億kKmM]+|F[\d,.万億kKmM]+\/FW[\d,.万億kKmM]+|件の投稿|Followers\s*[\d,.kKmM]+|⇄\s*相互|→\s*片思い(?:\s*\d+(?:分|時間))?|←\s*フォロワー)/i;
   var FOLLOW_HEADER = /^(?:[\d,.万億kKmM]+\s*(?:人|人の)?\s*)?(フォロワー|フォロー中|共通のフォロワー|友達|Followers|Following|Follows|Mutual|Mutual followers|Friends|アカウント|ユーザー|People|Accounts)(?:\s*[\d,.万億kKmM人件]+)?$/i;
   var NON_FOLLOW_TAB = /^(おすすめ|Suggested|投稿|Posts|メディア|Media|いいね|Likes)$/i;
-  var AVATAR_SIZE = 320;
   var MIN_VISIBLE_MATCHES = 12;
   var PULSE_COOLDOWN_MS = 850;
   var MAX_EMPTY_PULSES = 5;
@@ -7607,13 +7410,10 @@ pub const JEV_FILTER_JS: &str = r#"(function() {
   var pendingQueue = new Map();
   var inflight = new Set();
   var failCounts = new Map();
-  var hookedImages = new WeakSet();
   var pendingRequests = new Map();
   var reqSeq = 0;
   var configEpoch = 0;
 
-  var avatarCanvas = null;
-  var avatarCtx = null;
   var enabled = false;
   var currentCategory = '女の子';
   var timer = null;
@@ -7760,37 +7560,27 @@ pub const JEV_FILTER_JS: &str = r#"(function() {
     return clean;
   }
 
-  function enqueueCandidate(u, key, n, bio, img, b64, fmt) {
+  // 判定は名前・ユーザー名・自己紹介だけで行う（アイコン画像は使わない）。
+  function enqueueCandidate(u, key, n, bio) {
     if (!u || !key) return;
+    if (judged.has(key)) return;
+    if (inflight.has(key)) return;
+    if ((failCounts.get(key) || 0) >= 3) return;
     var apiEntry = apiUsers.get(key);
     var mergedName = n || (apiEntry ? apiEntry.n : '') || '';
     var mergedBio = bio || (apiEntry ? apiEntry.bio : '') || '';
-    var mergedImg = img || (apiEntry ? apiEntry.img : '') || '';
-    var hasImg = !!(mergedImg || b64);
-    var cached = judged.get(key);
-    if (cached !== undefined && (cached.hasImg || !hasImg)) return;
-    if (inflight.has(key)) return;
-    if ((failCounts.get(key) || 0) >= 3) return;
 
     var existing = pendingQueue.get(key);
     if (existing) {
       if (!existing.n && mergedName) existing.n = mergedName;
       if (!existing.bio && mergedBio) existing.bio = mergedBio;
-      if (!existing.img && mergedImg) existing.img = mergedImg;
-      if (!existing.b64 && b64) {
-        existing.b64 = b64;
-        existing.fmt = fmt;
-      }
       return;
     }
     pendingQueue.set(key, {
       u: u,
       key: key,
       n: mergedName,
-      bio: mergedBio,
-      img: mergedImg,
-      b64: b64 || '',
-      fmt: fmt || ''
+      bio: mergedBio
     });
   }
 
@@ -7925,7 +7715,7 @@ pub const JEV_FILTER_JS: &str = r#"(function() {
         foundByKey.forEach(function(usr) {
           if (ctxNow.owner && usr.key === ctxNow.owner) return;
           seenInContext.add(usr.key);
-          enqueueCandidate(usr.u, usr.key, usr.n, usr.bio, usr.img, '', '');
+          enqueueCandidate(usr.u, usr.key, usr.n, usr.bio);
         });
         pumpQueue();
       }
@@ -8320,67 +8110,6 @@ pub const JEV_FILTER_JS: &str = r#"(function() {
     return { n: name, bio: bio };
   }
 
-  function findAvatarImg(row, uLower) {
-    var imgs = row.querySelectorAll('img');
-    var fallback = null;
-    for (var i = 0; i < imgs.length; i++) {
-      var img = imgs[i];
-      var src = img.currentSrc || img.getAttribute('src') || '';
-      if (!src || src.indexOf('data:image/svg') === 0) continue;
-      var w = img.naturalWidth || img.width || img.clientWidth || 0;
-      var h = img.naturalHeight || img.height || img.clientHeight || 0;
-      if (w > 0 && w < 22 && h > 0 && h < 22) continue;
-      var alt = (img.getAttribute('alt') || '').toLowerCase();
-      if (alt.indexOf('プロフィール') >= 0 || alt.indexOf('profile') >= 0 || alt.indexOf('avatar') >= 0 || alt.indexOf(uLower) >= 0) {
-        return img;
-      }
-      if (!fallback) fallback = img;
-    }
-    return fallback;
-  }
-
-  function extractAvatar(row, uLower) {
-    var apiEntry = apiUsers.get(uLower);
-    var apiImgUrl = apiEntry ? apiEntry.img : '';
-    var img = findAvatarImg(row, uLower);
-    if (!img) return { url: apiImgUrl, b64: '', fmt: '' };
-    var url = img.currentSrc || img.getAttribute('src') || apiImgUrl || '';
-    if (!img.complete && !hookedImages.has(img)) {
-      hookedImages.add(img);
-      img.addEventListener('load', function() { scheduleScan(60); }, { once: true });
-    }
-    if (img.complete && img.naturalWidth >= 22 && img.naturalHeight >= 22) {
-      try {
-        if (!avatarCanvas) {
-          avatarCanvas = document.createElement('canvas');
-          avatarCanvas.width = AVATAR_SIZE;
-          avatarCanvas.height = AVATAR_SIZE;
-          avatarCtx = avatarCanvas.getContext('2d', { willReadFrequently: false });
-        }
-        if (avatarCtx) {
-          avatarCtx.fillStyle = '#ffffff';
-          avatarCtx.fillRect(0, 0, AVATAR_SIZE, AVATAR_SIZE);
-          var sw = img.naturalWidth;
-          var sh = img.naturalHeight;
-          var scale = Math.max(AVATAR_SIZE / sw, AVATAR_SIZE / sh);
-          var dw = sw * scale;
-          var dh = sh * scale;
-          var dx = (AVATAR_SIZE - dw) / 2;
-          var dy = (AVATAR_SIZE - dh) / 2;
-          avatarCtx.drawImage(img, dx, dy, dw, dh);
-          var dataUrl = avatarCanvas.toDataURL('image/jpeg', 0.82);
-          var comma = dataUrl.indexOf(',');
-          if (comma > 0) {
-            return { url: url, b64: dataUrl.slice(comma + 1), fmt: 'jpg' };
-          }
-        }
-      } catch (_) {
-        // CORS 制約時は url をホスト側へ渡して直接ダウンロード・320x320 化する
-      }
-    }
-    return { url: url, b64: '', fmt: '' };
-  }
-
   function applyRowJudgment(row, matched) {
     row.removeAttribute('data-omni-jev-pending');
     if (matched) {
@@ -8630,7 +8359,7 @@ pub const JEV_FILTER_JS: &str = r#"(function() {
         }
 
         var payload = batch.map(function(x) {
-          return { u: x.u, n: x.n, bio: x.bio, img: x.img, b64: x.b64, fmt: x.fmt, p: PLATFORM };
+          return { u: x.u, n: x.n, bio: x.bio, p: PLATFORM };
         });
         var res = await requestCheckBatch(payload);
         if (myEpoch !== configEpoch) break;
@@ -8640,7 +8369,7 @@ pub const JEV_FILTER_JS: &str = r#"(function() {
           var it = batch[j];
           inflight.delete(it.key);
           if (res && typeof res === 'object' && Object.prototype.hasOwnProperty.call(res, it.u)) {
-            judged.set(it.key, { matched: !!res[it.u], hasImg: !!(it.img || it.b64) });
+            judged.set(it.key, { matched: !!res[it.u] });
             failCounts.delete(it.key);
           } else if (enabled) {
             var fails = (failCounts.get(it.key) || 0) + 1;
@@ -8736,18 +8465,10 @@ pub const JEV_FILTER_JS: &str = r#"(function() {
       var cached = judged.get(uLowerKey);
       if (cached !== undefined) {
         applyRowJudgment(row, cached.matched);
-        if (!cached.hasImg) {
-          var av2 = extractAvatar(row, uLowerKey);
-          if (av2.url || av2.b64) {
-            var meta2 = extractDisplayNameAndBio(row, uLowerKey);
-            enqueueCandidate(ent.username, uLowerKey, meta2.n, meta2.bio, av2.url, av2.b64, av2.fmt);
-          }
-        }
       } else {
         var meta = extractDisplayNameAndBio(row, uLowerKey);
-        var av = extractAvatar(row, uLowerKey);
         row.setAttribute('data-omni-jev-pending', '1');
-        enqueueCandidate(ent.username, uLowerKey, meta.n, meta.bio, av.url, av.b64, av.fmt);
+        enqueueCandidate(ent.username, uLowerKey, meta.n, meta.bio);
       }
     });
 

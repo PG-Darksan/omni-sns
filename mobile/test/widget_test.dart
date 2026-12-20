@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -13,9 +14,13 @@ import 'package:omni_sns_mobile/screens/settings_sheet.dart';
 import 'package:omni_sns_mobile/services/app_store.dart';
 import 'package:omni_sns_mobile/services/follow_sync_service.dart';
 import 'package:omni_sns_mobile/services/jev_service.dart';
+import 'package:omni_sns_mobile/services/local_judge.dart';
 import 'package:omni_sns_mobile/services/omni_webview.dart';
 import 'package:omni_sns_mobile/widgets/gesture_overlay.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+Future<LocalJudge> _loadTestJudge() async =>
+    LocalJudge.fromJson(File('assets/name_gender_dict.json').readAsStringSync());
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -1346,69 +1351,89 @@ void main() {
     expect(find.text('新規アカウントを作成'), findsOneWidget);
   });
 
-  test('JevService supports female preset and custom free-text categories with isolated caching', () async {
+  test('LocalJudge matches every shared Rust/Dart fixture case', () {
+    final judge = LocalJudge.fromJson(
+      File('assets/name_gender_dict.json').readAsStringSync(),
+    );
+    final cases = (jsonDecode(
+      File('test/fixtures/local_judge_cases.json').readAsStringSync(),
+    ) as List<dynamic>)
+        .cast<Map<String, dynamic>>();
+    expect(cases.length, greaterThanOrEqualTo(40));
+    final failures = <String>[];
+    for (final c in cases) {
+      final category = c['category'] as String?;
+      final u = c['u'] as String;
+      final n = c['n'] as String;
+      final bio = c['bio'] as String;
+      final j = category == null
+          ? judge.judgeFemale(u, n, bio)
+          : judge.judgeCategory(category, u, n, bio);
+      final got = switch (j.verdict) {
+        LocalVerdict.match => 'match',
+        LocalVerdict.noMatch => 'nomatch',
+        LocalVerdict.unknown => 'unknown',
+      };
+      if (got != c['expect']) {
+        failures.add(
+          '${c['note']}: @$u / $n / $bio → $got (score ${j.score}) expected ${c['expect']}',
+        );
+      }
+    }
+    expect(failures, isEmpty, reason: failures.join('\n'));
+  });
+
+  test('LocalJudge romaji and width helpers handle common spellings', () {
+    expect(romajiToKana('misaki'), 'みさき');
+    expect(romajiToKana('shinnosuke'), 'しんのすけ');
+    expect(romajiToKana('anna'), 'あんな');
+    expect(romajiToKana('kenn'), 'けん');
+    expect(romajiToKana('jumpei'), 'じゅんぺい');
+    expect(romajiToKana('ohno'), 'おうの');
+    expect(romajiToKana('matcha'), 'まっちゃ');
+    expect(romajiToKana('lena'), 'れな');
+    expect(romajiToKana('xyz'), isNull);
+    expect(romajiToKana('girl'), isNull);
+    expect(normalizeWidth('ＭＩＳＡＫＩ　ﾐｻｷ'), 'MISAKI ミサキ');
+    expect(normalizeWidth('ｶﾞｷﾞﾊﾟ'), 'ガギパ');
+  });
+
+  test('JevService judges on the device: 女の子 with unknown handling and keyword categories', () async {
     expect(JevService.isFemalePresetCategory('女の子'), isTrue);
     expect(JevService.isFemalePresetCategory('カフェ・グルメ'), isFalse);
 
-    final candidate = JevAccountCandidate(
+    final jev = JevService(inMemoryOnly: true, judgeLoader: _loadTestJudge);
+    const girl = JevAccountCandidate(username: 'misaki_0312', displayName: 'みさき🎀');
+    const boy = JevAccountCandidate(username: 'taku_ya', displayName: 'たくや');
+    const unclear = JevAccountCandidate(username: 'user_8812');
+    const cafe = JevAccountCandidate(
       username: 'cafe_tokyo',
       displayName: '東京カフェ',
       bio: '渋谷のコーヒー屋巡り',
-      avatarUrl: 'https://cdn.example.com/a/icon123.jpg?sig=abc',
-      platform: 'instagram',
     );
-    expect(candidate.cacheKey('女の子'), candidate.cacheKey('女性'));
-    expect(candidate.cacheKey('女の子'), isNot(candidate.cacheKey('カフェ')));
 
-    final customBody = JevService.buildRequestBody(
-      [candidate],
-      category: 'カフェ・グルメ',
-      nonce: 'n1',
-    );
-    expect((customBody['state'] as String).contains('カフェ・グルメ'), isTrue);
-    expect((customBody['state'] as String).contains('渋谷のコーヒー屋巡り'), isTrue);
-
-    var apiCalls = 0;
-    final jev = JevService(
-      inMemoryOnly: true,
-      avatarPreparer: (_) async => null,
-      poster: ({required apiKey, required body, required includeImageHeader}) async {
-        apiCalls++;
-        final state = body['state'] as String;
-        final isCafe = state.contains('target category: "カフェ"');
-        return (
-          statusCode: 200,
-          body: jsonEncode({
-            'answers': {
-              'q_0': {'noul': isCafe ? 0.91 : 0.12},
-            },
-            'usage': {'input_tokens': 1000},
-          }),
-        );
-      },
-    );
-    await jev.updateSettings(apiKey: 'test-key', enabled: true, category: 'カフェ');
-    final r1 = await jev.judgeAccounts([candidate]);
-    expect(r1['cafe_tokyo'], isTrue);
-    expect(apiCalls, 1);
-    expect(jev.totalJudgedAccounts, 1);
-    expect(jev.totalCostUsd, greaterThan(0));
-
-    // 同一カテゴリ再判定はキャッシュヒット（追加課金なし）
-    final r2 = await jev.judgeAccounts([candidate]);
-    expect(r2['cafe_tokyo'], isTrue);
-    expect(apiCalls, 1);
-
-    // 別カテゴリへ変更すると別キャッシュキーで再判定される
-    final changed = await jev.updateSettings(category: '女の子');
+    var changed = await jev.updateSettings(enabled: true, category: '女の子');
     expect(changed, isTrue);
-    final r3 = await jev.judgeAccounts([candidate]);
-    expect(r3['cafe_tokyo'], isFalse);
-    expect(apiCalls, 2);
+    expect(jev.isActive, isTrue);
+    expect(jev.isFemaleMode, isTrue);
+    var r = await jev.judgeAccounts([girl, boy, unclear]);
+    expect(r, {'misaki_0312': true, 'taku_ya': false, 'user_8812': false});
 
-    // PNG生成確認
-    final png = JevService.makeSolidPng(width: 16, height: 16);
-    expect(png.take(4).toList(), [0x89, 0x50, 0x4E, 0x47]);
+    // 判定できないアカウントも表示する設定に切り替えると、再判定が必要になる
+    changed = await jev.updateSettings(showUnknown: true);
+    expect(changed, isTrue);
+    expect(jev.jsConfigPayload()['showUnknown'], isTrue);
+    r = await jev.judgeAccounts([girl, boy, unclear]);
+    expect(r, {'misaki_0312': true, 'taku_ya': false, 'user_8812': true});
+
+    // 同じ設定の再保存は再判定不要
+    expect(await jev.updateSettings(showUnknown: true, enabled: true), isFalse);
+
+    // 女の子以外の分類は分類名・関連語を含むかで判定（判定できない扱いはない）
+    changed = await jev.updateSettings(category: 'カフェ・グルメ');
+    expect(changed, isTrue);
+    r = await jev.judgeAccounts([girl, cafe, unclear]);
+    expect(r, {'misaki_0312': false, 'cafe_tokyo': true, 'user_8812': false});
   });
 
   test('ServiceInstance persists desktop uaMode and mobile gestures separate tabs from services', () {
@@ -2603,38 +2628,35 @@ void main() {
     expect(JevService.normalizeCategory('   '), isEmpty);
     expect(JevService.isFemalePresetCategory(''), isFalse);
 
-    var apiCalls = 0;
+    var loads = 0;
     final jev = JevService(
       inMemoryOnly: true,
-      avatarPreparer: (_) async => null,
-      poster: ({required apiKey, required body, required includeImageHeader}) async {
-        apiCalls++;
-        return (statusCode: 200, body: '{}');
+      judgeLoader: () {
+        loads++;
+        return _loadTestJudge();
       },
     );
     expect(jev.category, isEmpty);
     expect(jev.hasCategory, isFalse);
     expect(jev.categoryLabel, '未設定');
     expect(jev.recentCategories, isEmpty);
+    expect(jev.showUnknown, isFalse);
 
-    await jev.updateSettings(apiKey: 'test-key', enabled: true);
+    await jev.updateSettings(enabled: true);
     expect(jev.isActive, isFalse);
     expect(jev.jsConfigPayload()['enabled'], isFalse);
     final judged = await jev.judgeAccounts(const [
       JevAccountCandidate(username: 'someone'),
     ]);
     expect(judged, isEmpty);
-
-    final test = await jev.testConnection('test-key');
-    expect(test.ok, isFalse);
-    expect(test.message, contains('分類を入力'));
-    expect(apiCalls, 0);
+    expect(loads, 0);
 
     // 空欄で保存しても「未設定」のまま。最近使った分類にも空文字は入らない
     await jev.updateSettings(category: '  ');
     expect(jev.category, isEmpty);
     expect(jev.recentCategories, isEmpty);
 
+    // API キーなしで分類を入れるだけで有効になる
     await jev.updateSettings(category: 'カフェ');
     expect(jev.isActive, isTrue);
     expect(jev.categoryLabel, 'カフェ');
@@ -2685,6 +2707,30 @@ void main() {
     await explicit.ensureLoaded();
     expect(explicit.category, '女の子');
     expect(explicit.recentCategories, ['女の子']);
+
+    // API キー未設定で ON のままだった（実際には動いていなかった）設定は、更新後に急に絞り込まないよう OFF にする
+    SharedPreferences.setMockInitialValues({
+      'omnisns_jev_settings_v1': jsonEncode({
+        'v': 2,
+        'apiKey': '',
+        'enabled': true,
+        'category': '女の子',
+        'recentCategories': ['女の子'],
+      }),
+      'omnisns_jev_cache_v1': '{}',
+    });
+    final keyless = JevService();
+    await keyless.ensureLoaded();
+    expect(keyless.category, '女の子');
+    expect(keyless.enabled, isFalse);
+    expect(keyless.isActive, isFalse);
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.containsKey('omnisns_jev_cache_v1'), isFalse);
+    final saved = jsonDecode(prefs.getString('omnisns_jev_settings_v1')!) as Map<String, dynamic>;
+    expect(saved['v'], 3);
+    expect(saved.containsKey('apiKey'), isFalse);
+    expect(saved.containsKey('threshold'), isFalse);
+    expect(saved['showUnknown'], isFalse);
   });
 
   testWidgets('Overflow menu keeps only essential items and copies the link of the page actually open', (tester) async {
@@ -2850,13 +2896,17 @@ void main() {
     expect(copied.last, 'https://example.com/glossary/ram');
     liveUrl = null;
 
-    // Jev 分類設定シートの分類欄は初期状態で空欄
+    // 分類フィルタ設定シートの分類欄は初期状態で空欄（API キー・費用の欄はない）
     await tester.tap(find.byKey(const ValueKey('jev-filter-chip')));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
     final catField = find.widgetWithText(TextField, '表示したい分類（自由入力）');
     expect(catField, findsOneWidget);
     expect(tester.widget<TextField>(catField).controller!.text, isEmpty);
+    expect(find.text('判定できないアカウントも表示する'), findsOneWidget);
+    expect(find.textContaining('API キー'), findsNothing);
+    expect(find.textContaining('利用費用'), findsNothing);
+    expect(find.text('接続テスト'), findsNothing);
 
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump();
@@ -3015,34 +3065,6 @@ void main() {
     expect(records.first.$1, 'https://www.instagram.com/u/');
     expect(records.first.$2, contains('"alice"'));
     ctrl.dispose();
-  });
-
-  test('JevService SSRF URL guard and API key validator block unsafe inputs', () {
-    expect(
-      JevService.isSafePublicAvatarUrl(
-        'https://scontent.cdninstagram.com/v/avatar.jpg',
-      ),
-      isTrue,
-    );
-    for (final bad in const [
-      'http://localhost/avatar.jpg',
-      'https://127.0.0.1/avatar.jpg',
-      'https://169.254.169.254/latest/meta-data/',
-      'https://10.0.0.1/private.png',
-      'https://192.168.1.1/lan.png',
-      'https://172.16.0.1/corp.png',
-      'https://[::1]/loop.png',
-      'https://user:pass@cdn.example.com/a.jpg',
-      'https://printer.local/a.jpg',
-      'file:///etc/passwd',
-    ]) {
-      expect(JevService.isSafePublicAvatarUrl(bad), isFalse, reason: bad);
-    }
-
-    expect(JevService.isValidApiKey('ts_live_abc123_XYZ'), isTrue);
-    expect(JevService.isValidApiKey(''), isFalse);
-    expect(JevService.isValidApiKey('abc\r\nX-Injected: 1'), isFalse);
-    expect(JevService.isValidApiKey('has space'), isFalse);
   });
 
   testWidgets('SettingsScreen toggles shareFollowHistoryAcrossAccounts and refreshes live summaries', (tester) async {

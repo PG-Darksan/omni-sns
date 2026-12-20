@@ -1408,3 +1408,51 @@ test('Windows and Android PROFILE_STATS_JS evaluate one-way follow duration filt
 });
 
 
+
+test('category filter runs on-device: no external Jev API, API key, cost UI, or avatar upload remain (Windows & Android)', () => {
+  const read = (p: string) => fs.readFileSync(path.resolve(process.cwd(), p), 'utf-8');
+  const html = read('src/renderer/index.html');
+  const rendererSrc = read('src/renderer/renderer.ts');
+  const jevRs = read('src-tauri/src/jev.rs');
+  const winSrc = read('src-tauri/src/platform_win.rs');
+  const ktSrc = read('mobile/android/app/src/main/kotlin/com/pgdarksan/omni_sns_mobile/OmniWebView.kt');
+  const dartSvc = read('mobile/lib/services/jev_service.dart');
+  const homeDart = read('mobile/lib/screens/home_screen.dart');
+
+  // 外部 API（TypeSafe / Jev）への通信が残っていないこと
+  for (const [label, src] of [
+    ['jev.rs', jevRs],
+    ['jev_service.dart', dartSvc]
+  ] as const) {
+    assert.ok(!src.includes('api.typesafe.ai'), `${label} must not call the TypeSafe API`);
+    assert.ok(!src.includes('jev-latest'), `${label} must not reference the Jev model`);
+  }
+  assert.ok(jevRs.includes('LocalJudge'), 'Windows must judge with the on-device LocalJudge');
+  assert.ok(dartSvc.includes('LocalJudge'), 'Android must judge with the on-device LocalJudge');
+
+  // 設定画面から API キー・費用・接続テスト・しきい値が消え、「判定できないアカウントも表示」が追加されていること
+  for (const id of ['jev-api-key', 'btn-jev-test', 'jev-threshold', 'jev-cost-total', 'btn-jev-reset-usage', 'btn-jev-clear-cache']) {
+    assert.ok(!html.includes(`id="${id}"`), `index.html must not contain #${id}`);
+    assert.ok(!rendererSrc.includes(`'${id}'`), `renderer.ts must not reference #${id}`);
+  }
+  assert.ok(html.includes('id="jev-show-unknown"'));
+  assert.ok(!html.includes('TypeSafe'));
+  assert.ok(!/Jev 分類|Jev（|利用費用|費用 \$/.test(html), 'Windows UI must not mention Jev or cost');
+  assert.ok(!/Jev 分類|費用 \$|TypeSafe/.test(rendererSrc), 'Windows renderer must not mention Jev or cost');
+  assert.ok(!/'Jev 分類|TypeSafe|利用費用|費用 \$/.test(homeDart), 'Android UI must not mention Jev or cost');
+
+  // 画面側スクリプトがアイコン画像を取得・送信しないこと
+  const winJev = /pub const JEV_FILTER_JS: &str = r#"([\s\S]*?)"#;/.exec(winSrc)?.[1] ?? '';
+  const andJev = [...ktSrc.matchAll(/private val JEV_FILTER_JS_PART_\d+: String = """\r?\n([\s\S]*?)\r?\n"""/g)]
+    .map((m) => m[1])
+    .join('\n');
+  for (const [label, js] of [
+    ['Windows', winJev],
+    ['Android', andJev]
+  ] as const) {
+    assert.ok(js.length > 0, `${label} JEV_FILTER_JS must exist`);
+    assert.ok(!js.includes('toDataURL'), `${label} filter must not encode avatars`);
+    assert.ok(!js.includes('extractAvatar'), `${label} filter must not extract avatars`);
+    assert.ok(js.includes('return { u: x.u, n: x.n, bio: x.bio, p: PLATFORM };'), `${label} filter must send only name/bio`);
+  }
+});

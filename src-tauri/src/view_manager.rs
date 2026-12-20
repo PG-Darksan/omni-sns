@@ -1199,53 +1199,6 @@ pub fn update_jev_settings(
     get_jev_snapshot(shared)
 }
 
-pub async fn test_jev_connection(
-    app: &AppHandle,
-    shared: &SharedState,
-    api_key: String,
-    category: Option<String>,
-) -> crate::jev::JevTestResult {
-    let jev = { shared.inner.lock().unwrap().jev.clone() };
-    let res = tauri::async_runtime::spawn_blocking(move || {
-        jev.test_connection_blocking(&api_key, category.as_deref())
-    })
-    .await
-    .unwrap_or_else(|e| crate::jev::JevTestResult {
-        ok: false,
-        message: format!("テスト実行エラー: {e}"),
-    });
-    emit_jev_updated(app, shared);
-    res
-}
-
-pub fn clear_jev_cache(app: &AppHandle, shared: &SharedState) -> crate::jev::JevStateSnapshot {
-    {
-        let guard = shared.inner.lock().unwrap();
-        guard.jev.clear_cache();
-    }
-    sync_jev_config_to_all_tabs(app, shared, true);
-    emit_jev_updated(app, shared);
-    get_jev_snapshot(shared)
-}
-
-pub fn reset_jev_usage(app: &AppHandle, shared: &SharedState) -> crate::jev::JevStateSnapshot {
-    {
-        let guard = shared.inner.lock().unwrap();
-        guard.jev.reset_usage();
-    }
-    emit_jev_updated(app, shared);
-    get_jev_snapshot(shared)
-}
-
-pub fn clear_jev_error(app: &AppHandle, shared: &SharedState) -> crate::jev::JevStateSnapshot {
-    {
-        let guard = shared.inner.lock().unwrap();
-        guard.jev.clear_error();
-    }
-    emit_jev_updated(app, shared);
-    get_jev_snapshot(shared)
-}
-
 fn handle_jev_message_from_tab(
     app: &AppHandle,
     shared: &SharedState,
@@ -1302,25 +1255,17 @@ fn handle_jev_message_from_tab(
                 }
                 return;
             }
+            // 端末内判定（通信なし）なので、その場で判定して結果を返す。
             let jev = { shared.inner.lock().unwrap().jev.clone() };
-            let app_bg = app.clone();
-            let shared_bg = shared.clone();
-            let label_bg = wv_label.to_string();
-            std::thread::spawn(move || {
-                let app_start = app_bg.clone();
-                let shared_start = shared_bg.clone();
-                let result = jev.judge_accounts_blocking_with_notify(candidates, move || {
-                    emit_jev_updated(&app_start, &shared_start);
-                });
-                let req_json = serde_json::to_string(&req_id).unwrap_or_else(|_| "\"\"".into());
-                let res_json = serde_json::to_string(&result).unwrap_or_else(|_| "{}".into());
-                if let Some(wv) = app_bg.get_webview(&label_bg) {
-                    let _ = wv.eval(&format!(
-                        "window.__omniJevResolve && window.__omniJevResolve({req_json}, {res_json});"
-                    ));
-                }
-                emit_jev_updated(&app_bg, &shared_bg);
-            });
+            let result = jev.judge_accounts(candidates);
+            let req_json = serde_json::to_string(&req_id).unwrap_or_else(|_| "\"\"".into());
+            let res_json = serde_json::to_string(&result).unwrap_or_else(|_| "{}".into());
+            if let Some(wv) = app.get_webview(wv_label) {
+                let _ = wv.eval(&format!(
+                    "window.__omniJevResolve && window.__omniJevResolve({req_json}, {res_json});"
+                ));
+            }
+            emit_jev_updated(app, shared);
         }
         _ => {}
     }

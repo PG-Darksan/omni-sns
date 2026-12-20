@@ -1427,9 +1427,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             username: item['u'] as String,
             displayName: (item['n'] as String?) ?? '',
             bio: (item['bio'] as String?) ?? '',
-            avatarUrl: (item['img'] as String?) ?? '',
-            avatarBase64: item['b64'] as String?,
-            avatarFormat: item['fmt'] as String?,
             platform: (item['p'] as String?) ?? 'instagram',
           ),
     ];
@@ -3388,8 +3385,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   : 'OFF · フォロー数・フォロワー数で絞り込み（無料）'),
           onOpenAccountFilterSettings: () => _showAccountFilterSheet(),
           getJevSummary: () => _jev.isActive
-              ? 'ON · 分類「${_jev.category}」· 累計 ${JevService.formatCostCompact(_jev.totalCostUsd)}'
-              : 'OFF · 分類「${_jev.categoryLabel}」· 累計 ${JevService.formatCostCompact(_jev.totalCostUsd)}',
+              ? 'ON · 分類「${_jev.category}」· 端末内で判定（無料）'
+              : 'OFF · 分類「${_jev.categoryLabel}」· 端末内で判定（無料）',
           onOpenJevSettings: () => _showJevSettingsSheet(),
           getFollowHistorySummary: () => _followHistorySummaryText(),
           onClearAllFollowHistory: () => _clearFollowHistory(),
@@ -4952,9 +4949,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               _buildAccountFilterStatusBar(active),
             if (!_isGmailOpen &&
                 active != null &&
-                (_jev.isActive ||
-                    _jev.totalApiCalls > 0 ||
-                    (_jev.enabled && _jev.lastError != null)))
+                _jev.isActive)
               _buildJevStatusBar(active),
             Expanded(
               child: SafeArea(
@@ -5296,7 +5291,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                         key: const ValueKey('collapsed-jev-filter-chip'),
                         borderRadius: BorderRadius.circular(99),
                         onTap: () async {
-                          if (!_jev.hasApiKey || !_jev.hasCategory) {
+                          if (!_jev.hasCategory) {
                             await _showJevSettingsSheet();
                           } else {
                             final next = !_jev.enabled;
@@ -5304,8 +5299,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                             _syncJevConfigToAllControllers(resetJudged: reset);
                             _showSnack(
                               next
-                                  ? 'Jev 分類フィルタ ON（「${_jev.category}」）'
-                                  : 'Jev 分類フィルタ OFF',
+                                  ? '分類フィルタ ON（「${_jev.category}」）'
+                                  : '分類フィルタ OFF',
                             );
                           }
                         },
@@ -5956,7 +5951,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   key: const ValueKey('jev-filter-chip'),
                   borderRadius: BorderRadius.circular(99),
                   onTap: () async {
-                    if (!_jev.hasApiKey || !_jev.hasCategory) {
+                    if (!_jev.hasCategory) {
                       await _showJevSettingsSheet();
                     } else {
                       final next = !_jev.enabled;
@@ -5964,8 +5959,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                       _syncJevConfigToAllControllers(resetJudged: reset);
                       _showSnack(
                         next
-                            ? 'Jev 分類フィルタ ON（「${_jev.category}」）'
-                            : 'Jev 分類フィルタ OFF',
+                            ? '分類フィルタ ON（「${_jev.category}」）'
+                            : '分類フィルタ OFF',
                       );
                     }
                   },
@@ -7060,93 +7055,53 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   Widget _buildJevStatusBar(ServiceInstance active) {
     final colorScheme = Theme.of(context).colorScheme;
     final live = _currentJevLiveState(active);
-    final costLabel = JevService.formatCostCompact(_jev.totalCostUsd);
     final extra = _jevCheckingCount > 0
         ? '（判定中…）'
         : (live.autoFetching ? '（次ページ取得中…）' : '');
     final statusText = _jev.isActive && live.active
-        ? '分類「${_jev.category}」表示 ${live.matched}件 / 非表示 ${live.hidden}件$extra · 費用 $costLabel'
+        ? '分類「${_jev.category}」表示 ${live.matched}件 / 非表示 ${live.hidden}件$extra'
         : _jev.isActive
-            ? 'Jev 分類「${_jev.category}」ON · 費用 $costLabel'
-            : 'Jev 分類フィルタ OFF · 費用 $costLabel';
-    final hasErr = _jev.enabled && _jev.lastError != null;
+            ? '分類フィルタ「${_jev.category}」ON（フォロー中・フォロワー一覧で絞り込み）'
+            : '分類フィルタ OFF';
 
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Material(
-          color: colorScheme.surfaceContainerLow,
-          child: InkWell(
-            onTap: _showJevSettingsSheet,
-            child: Container(
-              width: double.infinity,
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-              decoration: BoxDecoration(
-                border: Border(
-                  bottom: BorderSide(
-                    color: colorScheme.outlineVariant.withValues(alpha: 0.4),
-                  ),
+    return Material(
+      color: colorScheme.surfaceContainerLow,
+      child: InkWell(
+        onTap: _showJevSettingsSheet,
+        child: Container(
+          width: double.infinity,
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+          decoration: BoxDecoration(
+            border: Border(
+              bottom: BorderSide(
+                color: colorScheme.outlineVariant.withValues(alpha: 0.4),
+              ),
+            ),
+          ),
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(
+                  statusText,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                        color: colorScheme.onSurfaceVariant,
+                      ),
                 ),
               ),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      statusText,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                            color: colorScheme.onSurfaceVariant,
-                          ),
+              const SizedBox(width: 6),
+              Text(
+                '設定',
+                style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                      color: colorScheme.primary,
+                      fontWeight: FontWeight.w700,
                     ),
-                  ),
-                  const SizedBox(width: 6),
-                  Text(
-                    '設定',
-                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                          color: colorScheme.primary,
-                          fontWeight: FontWeight.w700,
-                        ),
-                  ),
-                ],
               ),
-            ),
+            ],
           ),
         ),
-        if (hasErr)
-          Material(
-            color: colorScheme.errorContainer,
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(12, 2, 4, 2),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      _jev.lastError!,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                            color: colorScheme.onErrorContainer,
-                          ),
-                    ),
-                  ),
-                  TextButton(
-                    onPressed: _showJevSettingsSheet,
-                    child: const Text('設定'),
-                  ),
-                  IconButton(
-                    visualDensity: VisualDensity.compact,
-                    iconSize: 18,
-                    onPressed: () {
-                      _jev.clearError();
-                    },
-                    icon: const Icon(Icons.close),
-                  ),
-                ],
-              ),
-            ),
-          ),
-      ],
+      ),
     );
   }
 
@@ -7186,32 +7141,25 @@ class _JevSettingsSheet extends StatefulWidget {
 
 class _JevSettingsSheetState extends State<_JevSettingsSheet> {
   late final TextEditingController _catCtrl;
-  late final TextEditingController _keyCtrl;
   late bool _enabled;
-  late double _threshold;
-  bool _obscure = true;
-  bool _testing = false;
-  ({bool ok, String message})? _testResult;
+  late bool _showUnknown;
 
   @override
   void initState() {
     super.initState();
     _catCtrl = TextEditingController(text: widget.jev.category);
-    _keyCtrl = TextEditingController(text: widget.jev.apiKey);
-    _enabled = widget.jev.hasApiKey ? widget.jev.enabled : true;
-    _threshold = widget.jev.threshold.clamp(0.40, 0.85);
+    _enabled = widget.jev.hasCategory ? widget.jev.enabled : true;
+    _showUnknown = widget.jev.showUnknown;
   }
 
   @override
   void dispose() {
     _catCtrl.dispose();
-    _keyCtrl.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
     final chips = <String>[];
     for (final c in widget.jev.recentCategories) {
       if (!chips.any((x) => x.toLowerCase() == c.toLowerCase())) {
@@ -7224,6 +7172,7 @@ class _JevSettingsSheetState extends State<_JevSettingsSheet> {
       }
     }
     final currentCatLower = _catCtrl.text.trim().toLowerCase();
+    final femaleMode = JevService.isFemalePresetCategory(_catCtrl.text);
 
     return SafeArea(
       child: Padding(
@@ -7239,7 +7188,7 @@ class _JevSettingsSheetState extends State<_JevSettingsSheet> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                'Jev 分類フィルタ',
+                '分類フィルタ',
                 style: Theme.of(context)
                     .textTheme
                     .titleMedium
@@ -7247,66 +7196,8 @@ class _JevSettingsSheetState extends State<_JevSettingsSheet> {
               ),
               const SizedBox(height: 4),
               Text(
-                'フォロー中・フォロワー一覧のアイコン画像と名前・自己紹介を Jev（TypeSafe AI）で判定し、入力した分類に一致するアカウントだけを表示します。',
+                'フォロー中・フォロワー一覧の名前・ユーザー名・自己紹介をこの端末内で判定し、入力した分類に一致するアカウントだけを表示します。外部への通信や費用は発生しません。',
                 style: Theme.of(context).textTheme.bodySmall,
-              ),
-              const SizedBox(height: 12),
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(10),
-                decoration: BoxDecoration(
-                  color: scheme.surfaceContainerHighest.withValues(alpha: 0.55),
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: scheme.outlineVariant),
-                ),
-                child: ListenableBuilder(
-                  listenable: widget.jev,
-                  builder: (context, _) => Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          Text(
-                            'Jev 利用費用',
-                            style: Theme.of(context).textTheme.labelLarge,
-                          ),
-                          const Spacer(),
-                          if (widget.jev.totalApiCalls > 0)
-                            TextButton(
-                              style: TextButton.styleFrom(
-                                visualDensity: VisualDensity.compact,
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 8,
-                                ),
-                              ),
-                              onPressed: () async {
-                                await widget.jev.resetUsageStats();
-                              },
-                              child: const Text('費用をリセット'),
-                            ),
-                        ],
-                      ),
-                      Text(
-                        '累計: ${JevService.formatCostCompact(widget.jev.totalCostUsd)}',
-                        style: Theme.of(context)
-                            .textTheme
-                            .titleSmall
-                            ?.copyWith(fontWeight: FontWeight.bold),
-                      ),
-                      Text(
-                        '今回の起動中: ${JevService.formatCostCompact(widget.jev.sessionCostUsd)}',
-                        style: Theme.of(context).textTheme.bodySmall,
-                      ),
-                      Text(
-                        '通信 ${widget.jev.totalApiCalls}回 · 判定 ${widget.jev.totalJudgedAccounts}件 · 入力 ${widget.jev.totalInputTokens} tok · キャッシュ ${widget.jev.cacheEntries}件',
-                        style: Theme.of(context)
-                            .textTheme
-                            .labelSmall
-                            ?.copyWith(color: scheme.onSurfaceVariant),
-                      ),
-                    ],
-                  ),
-                ),
               ),
               const SizedBox(height: 12),
               TextField(
@@ -7315,6 +7206,8 @@ class _JevSettingsSheetState extends State<_JevSettingsSheet> {
                 decoration: const InputDecoration(
                   labelText: '表示したい分類（自由入力）',
                   hintText: '例: 女の子、カフェ、イラスト、大学生、猫…',
+                  helperText: '「女の子」は名前辞書で判定、それ以外は分類名（と関連語）を含むかで判定します',
+                  helperMaxLines: 2,
                   border: OutlineInputBorder(),
                   counterText: '',
                 ),
@@ -7344,95 +7237,18 @@ class _JevSettingsSheetState extends State<_JevSettingsSheet> {
                 value: _enabled,
                 onChanged: (v) => setState(() => _enabled = v),
               ),
-              const SizedBox(height: 6),
-              TextField(
-                controller: _keyCtrl,
-                obscureText: _obscure,
-                autocorrect: false,
-                enableSuggestions: false,
-                decoration: InputDecoration(
-                  labelText: 'TypeSafe API キー',
-                  hintText: 'Bearer トークンを入力',
-                  helperText: 'この端末内にのみ保存されます',
-                  border: const OutlineInputBorder(),
-                  suffixIcon: TextButton(
-                    onPressed: () => setState(() => _obscure = !_obscure),
-                    child: Text(_obscure ? '表示' : '隠す'),
-                  ),
+              SwitchListTile(
+                key: const ValueKey('jev-show-unknown-switch'),
+                contentPadding: EdgeInsets.zero,
+                title: const Text('判定できないアカウントも表示する'),
+                subtitle: Text(
+                  femaleMode
+                      ? '名前などに手がかりがなく女の子か判定できなかったアカウントを隠さずに表示します'
+                      : '「女の子」の分類でのみ有効です',
                 ),
+                value: _showUnknown,
+                onChanged: (v) => setState(() => _showUnknown = v),
               ),
-              const SizedBox(height: 10),
-              Row(
-                children: [
-                  Text(
-                    '一致判定のしきい値: ${(_threshold * 100).round()}%',
-                    style: Theme.of(context).textTheme.labelMedium,
-                  ),
-                  const Spacer(),
-                  Text(
-                    _threshold <= 0.48
-                        ? '広めに表示'
-                        : (_threshold >= 0.70 ? '確実な一致のみ' : '標準'),
-                    style: Theme.of(context)
-                        .textTheme
-                        .bodySmall
-                        ?.copyWith(color: scheme.onSurfaceVariant),
-                  ),
-                ],
-              ),
-              Slider(
-                value: _threshold.clamp(0.40, 0.85),
-                min: 0.40,
-                max: 0.85,
-                divisions: 9,
-                label: '${(_threshold * 100).round()}%',
-                onChanged: (v) => setState(() => _threshold = v),
-              ),
-              Wrap(
-                spacing: 8,
-                runSpacing: 4,
-                children: [
-                  OutlinedButton(
-                    onPressed: _testing
-                        ? null
-                        : () async {
-                            setState(() {
-                              _testing = true;
-                              _testResult = null;
-                            });
-                            final res = await widget.jev.testConnection(
-                              _keyCtrl.text,
-                              candidateCategory: _catCtrl.text,
-                            );
-                            if (mounted) {
-                              setState(() {
-                                _testing = false;
-                                _testResult = res;
-                              });
-                            }
-                          },
-                    child: Text(_testing ? 'テスト中…' : '接続テスト'),
-                  ),
-                  TextButton(
-                    onPressed: () async {
-                      await widget.jev.clearCache();
-                      widget.onSyncControllers(resetJudged: true);
-                      widget.onShowSnack('判定キャッシュを消去しました');
-                    },
-                    child: const Text('判定履歴を消去'),
-                  ),
-                ],
-              ),
-              if (_testResult case final r?) ...[
-                const SizedBox(height: 8),
-                Text(
-                  r.message,
-                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                        color: r.ok ? scheme.primary : scheme.error,
-                        fontWeight: FontWeight.w600,
-                      ),
-                ),
-              ],
               const SizedBox(height: 14),
               Row(
                 children: [
@@ -7446,24 +7262,20 @@ class _JevSettingsSheetState extends State<_JevSettingsSheet> {
                   Expanded(
                     child: FilledButton(
                       onPressed: () async {
-                        final trimmedKey = _keyCtrl.text.trim();
                         final trimmedCat = _catCtrl.text.trim();
                         final reset = await widget.jev.updateSettings(
-                          apiKey: trimmedKey,
                           category: trimmedCat,
-                          enabled: _enabled &&
-                              trimmedKey.isNotEmpty &&
-                              trimmedCat.isNotEmpty,
-                          threshold: _threshold,
+                          enabled: _enabled && trimmedCat.isNotEmpty,
+                          showUnknown: _showUnknown,
                         );
                         widget.onSyncControllers(resetJudged: reset);
                         if (context.mounted) Navigator.of(context).pop();
                         widget.onShowSnack(
                           widget.jev.isActive
-                              ? 'Jev 分類「${widget.jev.category}」を適用しました'
+                              ? '分類「${widget.jev.category}」を適用しました'
                               : (_enabled && trimmedCat.isEmpty
-                                  ? '分類が未入力のため Jev 分類フィルタは OFF のまま保存しました'
-                                  : 'Jev 分類フィルタ設定を保存しました'),
+                                  ? '分類が未入力のため分類フィルタは OFF のまま保存しました'
+                                  : '分類フィルタ設定を保存しました'),
                         );
                       },
                       child: const Text('保存して適用'),

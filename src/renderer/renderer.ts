@@ -2896,35 +2896,38 @@ function renderTabBar(): void {
   }
 }
 
-function formatJevUsd(usd: number): string {
-  if (!Number.isFinite(usd) || usd <= 0) return '$0';
-  if (usd < 0.0001) return `$${usd.toFixed(6)}`;
-  if (usd < 0.01) {
-    const s = usd.toFixed(5).replace(/0+$/, '');
-    return `$${s.endsWith('.') ? `${s}0` : s}`;
-  }
-  if (usd < 1) return `$${usd.toFixed(4)}`;
-  return `$${usd.toFixed(2)}`;
+/** Rust 側 `jev::is_female_preset_category` と同じ判定（モーダルの説明表示用）。 */
+const JEV_FEMALE_PRESETS = new Set([
+  '女の子',
+  'おんなのこ',
+  '女性',
+  '女子',
+  '女性のみ',
+  '女の子のみ',
+  '女性個人',
+  '女性アカウント',
+  '女性個人アカウント',
+  'female',
+  'girl',
+  'girls',
+  'woman',
+  'women'
+]);
+
+function isJevFemaleCategory(category: string): boolean {
+  const norm = category.replace(/\s+/g, ' ').trim().toLowerCase() || '女の子';
+  return JEV_FEMALE_PRESETS.has(norm);
 }
 
-function formatJevJpy(usd: number): string {
-  if (!Number.isFinite(usd) || usd <= 0) return '¥0';
-  const jpy = usd * 155;
-  if (jpy < 0.01) return `約¥${jpy.toFixed(4)}`;
-  if (jpy < 1) return `約¥${jpy.toFixed(2)}`;
-  if (jpy < 100) return `約¥${jpy.toFixed(1)}`;
-  return `約¥${Math.round(jpy)}`;
-}
-
-function formatJevCostCompact(usd: number): string {
-  if (!Number.isFinite(usd) || usd <= 0) return '$0 (¥0)';
-  return `${formatJevUsd(usd)} (${formatJevJpy(usd)})`;
-}
-
-function updateJevThresholdLabel(percent: number): void {
-  el<HTMLElement>('jev-threshold-val').textContent = String(percent);
-  el<HTMLElement>('jev-threshold-hint').textContent =
-    percent <= 48 ? '広めに表示' : percent >= 70 ? '確実な一致のみ' : '標準';
+function updateJevModeHint(category: string): void {
+  const cat = category.trim() || '女の子';
+  const female = isJevFemaleCategory(cat);
+  el<HTMLElement>('jev-mode-hint').textContent = female
+    ? '名前（ひらがな・カタカナ・漢字・ローマ字）・ユーザー名・自己紹介のキーワードから女性の個人アカウントを判定します。お店・公式アカウントは表示しません。'
+    : `名前・ユーザー名・自己紹介に「${cat}」（よく使う分類は関連語も）が含まれるアカウントを表示します。`;
+  const unknownInput = el<HTMLInputElement>('jev-show-unknown');
+  unknownInput.disabled = !female;
+  unknownInput.closest('label')?.classList.toggle('is-disabled', !female);
 }
 
 function renderJevCategoryChips(selected: string): void {
@@ -2951,6 +2954,7 @@ function renderJevCategoryChips(selected: string): void {
     btn.addEventListener('click', () => {
       el<HTMLInputElement>('jev-category-input').value = cat;
       renderJevCategoryChips(cat);
+      updateJevModeHint(cat);
     });
     wrap.appendChild(btn);
   }
@@ -2960,12 +2964,12 @@ function renderJevUi(): void {
   const jev = state.jev;
   const cat = jev?.category?.trim() || '女の子';
   const active = Boolean(jev?.isActive);
-  const busy = Boolean(jev && (jev.checkingRequests > 0 || jev.liveAutoFetching));
+  const busy = Boolean(jev?.liveAutoFetching);
   const pillTip = active && jev?.liveInList
-    ? `Jev 分類「${cat}」ON（表示 ${jev.liveMatched}件${busy ? '…' : ''} · クリックで設定 / 右クリックでOFF）`
+    ? `分類「${cat}」ON（表示 ${jev.liveMatched}件${busy ? '…' : ''} · クリックで設定 / 右クリックでOFF）`
     : active
-      ? `Jev 分類「${cat}」ON（クリックで設定 / 右クリックでOFF）`
-      : `Jev 分類「${cat}」OFF（クリックで設定 / 右クリックでON）`;
+      ? `分類「${cat}」ON（クリックで設定 / 右クリックでOFF）`
+      : `分類「${cat}」OFF（クリックで設定 / 右クリックでON）`;
 
   const pillBtn = el<HTMLButtonElement>('btn-jev-filter');
   const collapsedBtn = el<HTMLButtonElement>('btn-collapsed-jev');
@@ -2980,37 +2984,14 @@ function renderJevUi(): void {
   toggleBtn.textContent = active ? 'ON' : 'OFF';
   toggleBtn.classList.toggle('active', active);
 
-  const costLabel = formatJevCostCompact(jev?.totalCostUsd ?? 0);
-  const extraStatus = jev && jev.checkingRequests > 0
-    ? '（判定中…）'
-    : jev?.liveAutoFetching
-      ? '（次ページ取得中…）'
-      : '';
+  const extraStatus = busy ? '（次ページ取得中…）' : '';
+  const unknownNote = jev?.isFemaleMode && jev.showUnknown ? '・判定できない人も表示' : '';
   const statusText = active && jev?.liveInList
-    ? `Jev 分類「${cat}」: 表示 ${jev.liveMatched}件 / 非表示 ${jev.liveHidden}件${extraStatus} · 費用 ${costLabel}`
+    ? `分類「${cat}」: 表示 ${jev.liveMatched}件 / 非表示 ${jev.liveHidden}件${extraStatus}`
     : active
-      ? `Jev 分類「${cat}」ON（フォロー中・フォロワー一覧で自動絞り込み）· 費用 ${costLabel}`
-      : `Jev 分類フィルタ OFF（分類: ${cat}）· 費用 ${costLabel}`;
+      ? `分類「${cat}」ON（フォロー中・フォロワー一覧で自動絞り込み${unknownNote}）`
+      : `分類フィルタ OFF（分類: ${cat}）`;
   el<HTMLSpanElement>('bottom-jev-text').textContent = statusText;
-
-  const errEl = el<HTMLSpanElement>('bottom-jev-error');
-  const errDismissBtn = el<HTMLButtonElement>('btn-bottom-jev-error-dismiss');
-  if (jev?.lastError && jev.enabled) {
-    errEl.textContent = jev.lastError;
-    errEl.title = jev.lastError;
-    errEl.classList.remove('hidden');
-    errDismissBtn.classList.remove('hidden');
-  } else {
-    errEl.classList.add('hidden');
-    errDismissBtn.classList.add('hidden');
-  }
-
-  if (jev && !el('jev-modal').classList.contains('hidden')) {
-    el<HTMLElement>('jev-cost-total').textContent = `累計: ${formatJevCostCompact(jev.totalCostUsd)}`;
-    el<HTMLElement>('jev-cost-session').textContent = `今回の起動中: ${formatJevCostCompact(jev.sessionCostUsd)}`;
-    el<HTMLElement>('jev-cost-meta').textContent =
-      `通信 ${jev.totalApiCalls}回 · 判定 ${jev.totalJudgedAccounts}件 · 入力 ${jev.totalInputTokens.toLocaleString('ja-JP')} tok · キャッシュ ${jev.cacheEntries}件（$0.042/100万tok・出力無料）`;
-  }
 }
 
 async function openJevModal(): Promise<void> {
@@ -3018,25 +2999,11 @@ async function openJevModal(): Promise<void> {
   state.jev = jev;
 
   const catInput = el<HTMLInputElement>('jev-category-input');
-  const keyInput = el<HTMLInputElement>('jev-api-key');
-  const enabledInput = el<HTMLInputElement>('jev-enabled');
-  const thresholdInput = el<HTMLInputElement>('jev-threshold');
-  const testResultEl = el<HTMLDivElement>('jev-test-result');
-
   catInput.value = jev.category || '女の子';
-  keyInput.value = jev.apiKey || '';
-  keyInput.type = 'password';
-  el<HTMLButtonElement>('btn-jev-toggle-key').textContent = '表示';
-  enabledInput.checked = jev.hasApiKey ? jev.enabled : true;
-
-  const pct = Math.round(Math.min(0.85, Math.max(0.4, jev.threshold || 0.55)) * 100 / 5) * 5;
-  thresholdInput.value = String(pct);
-  updateJevThresholdLabel(pct);
+  el<HTMLInputElement>('jev-enabled').checked = jev.enabled;
+  el<HTMLInputElement>('jev-show-unknown').checked = jev.showUnknown;
   renderJevCategoryChips(catInput.value);
-
-  testResultEl.classList.add('hidden');
-  testResultEl.classList.remove('ok', 'err');
-  testResultEl.textContent = '';
+  updateJevModeHint(catInput.value);
 
   el('jev-modal').classList.remove('hidden');
   renderJevUi();
@@ -3052,38 +3019,29 @@ async function closeJevModal(): Promise<void> {
 
 async function quickToggleJevFilter(): Promise<void> {
   const jev = state.jev ?? (await omniApi.getJevState());
-  state.jev = jev;
-  if (!jev.hasApiKey) {
-    await openJevModal();
-    return;
-  }
   const nextEnabled = !jev.enabled;
   state.jev = await omniApi.updateJevSettings({ enabled: nextEnabled });
   renderJevUi();
   showToast(
     nextEnabled
-      ? `Jev 分類フィルタ ON（「${state.jev.category}」）`
-      : 'Jev 分類フィルタ OFF'
+      ? `分類フィルタ ON（「${state.jev.category}」）`
+      : '分類フィルタ OFF'
   );
 }
 
 async function saveJevModal(): Promise<void> {
-  const rawKey = el<HTMLInputElement>('jev-api-key').value.trim();
   const rawCat = el<HTMLInputElement>('jev-category-input').value.trim() || '女の子';
-  const wantEnabled = el<HTMLInputElement>('jev-enabled').checked;
-  const pct = Number(el<HTMLInputElement>('jev-threshold').value) || 55;
   state.jev = await omniApi.updateJevSettings({
-    apiKey: rawKey,
     category: rawCat,
-    enabled: wantEnabled && rawKey.length > 0,
-    threshold: pct / 100
+    enabled: el<HTMLInputElement>('jev-enabled').checked,
+    showUnknown: el<HTMLInputElement>('jev-show-unknown').checked
   });
   renderJevUi();
   await closeJevModal();
   if (state.jev.isActive) {
-    showToast(`Jev 分類「${state.jev.category}」を適用しました`);
+    showToast(`分類「${state.jev.category}」で絞り込みます`);
   } else {
-    showToast('Jev 分類フィルタ設定を保存しました');
+    showToast('分類フィルタの設定を保存しました');
   }
 }
 
@@ -4105,7 +4063,7 @@ function bindEvents(): void {
     });
   });
 
-  // Bottom viewport margin quick adjust & Jev category filter
+  // Bottom viewport margin quick adjust & category filter
   el<HTMLButtonElement>('btn-bottom-inset-dec').addEventListener('click', () =>
     void adjustBottomInset(-12)
   );
@@ -4126,10 +4084,6 @@ function bindEvents(): void {
     void quickToggleJevFilter()
   );
   el<HTMLButtonElement>('btn-bottom-jev-open').addEventListener('click', () => void openJevModal());
-  el<HTMLButtonElement>('btn-bottom-jev-error-dismiss').addEventListener('click', async () => {
-    state.jev = await omniApi.clearJevError();
-    renderJevUi();
-  });
 
   el<HTMLButtonElement>('btn-close-jev').addEventListener('click', () => void closeJevModal());
   el<HTMLButtonElement>('btn-jev-cancel').addEventListener('click', () => void closeJevModal());
@@ -4139,7 +4093,9 @@ function bindEvents(): void {
     }
   });
   el<HTMLInputElement>('jev-category-input').addEventListener('input', (e) => {
-    renderJevCategoryChips((e.target as HTMLInputElement).value);
+    const value = (e.target as HTMLInputElement).value;
+    renderJevCategoryChips(value);
+    updateJevModeHint(value);
   });
   el<HTMLInputElement>('jev-category-input').addEventListener('keydown', (e) => {
     if (e.key === 'Enter') {
@@ -4147,44 +4103,7 @@ function bindEvents(): void {
       void saveJevModal();
     }
   });
-  el<HTMLButtonElement>('btn-jev-toggle-key').addEventListener('click', () => {
-    const input = el<HTMLInputElement>('jev-api-key');
-    const showing = input.type === 'text';
-    input.type = showing ? 'password' : 'text';
-    el<HTMLButtonElement>('btn-jev-toggle-key').textContent = showing ? '表示' : '隠す';
-  });
-  el<HTMLInputElement>('jev-threshold').addEventListener('input', (e) => {
-    updateJevThresholdLabel(Number((e.target as HTMLInputElement).value) || 55);
-  });
   el<HTMLButtonElement>('btn-jev-save').addEventListener('click', () => void saveJevModal());
-  el<HTMLButtonElement>('btn-jev-test').addEventListener('click', async () => {
-    const btn = el<HTMLButtonElement>('btn-jev-test');
-    const resultEl = el<HTMLDivElement>('jev-test-result');
-    const key = el<HTMLInputElement>('jev-api-key').value.trim();
-    const cat = el<HTMLInputElement>('jev-category-input').value.trim() || '女の子';
-    btn.disabled = true;
-    btn.textContent = 'テスト中…';
-    resultEl.classList.add('hidden');
-    try {
-      const res = await omniApi.testJevConnection(key, cat);
-      resultEl.textContent = res.message;
-      resultEl.classList.remove('hidden', 'ok', 'err');
-      resultEl.classList.add(res.ok ? 'ok' : 'err');
-    } finally {
-      btn.disabled = false;
-      btn.textContent = '接続テスト';
-    }
-  });
-  el<HTMLButtonElement>('btn-jev-clear-cache').addEventListener('click', async () => {
-    state.jev = await omniApi.clearJevCache();
-    renderJevUi();
-    showToast('Jev 判定キャッシュを消去しました');
-  });
-  el<HTMLButtonElement>('btn-jev-reset-usage').addEventListener('click', async () => {
-    state.jev = await omniApi.resetJevUsage();
-    renderJevUi();
-    showToast('Jev 利用費用カウンタをリセットしました');
-  });
 
   // Global keyboard shortcuts inside shell UI
   window.addEventListener('keydown', (e) => {

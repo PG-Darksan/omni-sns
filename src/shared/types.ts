@@ -233,24 +233,18 @@ export interface ArchivedInstance {
   archivedAt: number;
 }
 
+/** 分類フィルタ（フォロー中・フォロワー一覧の自動絞り込み）の状態。判定は端末内で行う。 */
 export interface JevStateSnapshot {
-  hasApiKey: boolean;
-  apiKey: string;
   enabled: boolean;
   isActive: boolean;
   category: string;
+  /** 分類が「女の子」系（名前辞書による判定）かどうか */
+  isFemaleMode: boolean;
   recentCategories: string[];
-  threshold: number;
-  totalInputTokens: number;
-  totalApiCalls: number;
-  totalJudgedAccounts: number;
-  totalCostUsd: number;
-  sessionInputTokens: number;
-  sessionApiCalls: number;
-  sessionCostUsd: number;
-  cacheEntries: number;
-  checkingRequests: number;
-  lastError?: string | null;
+  /** 「女の子」判定で、判定できないアカウントも表示するか */
+  showUnknown: boolean;
+  /** 今回の起動中に判定したアカウント数 */
+  sessionJudgedAccounts: number;
   liveInList: boolean;
   liveMatched: number;
   liveHidden: number;
@@ -258,15 +252,9 @@ export interface JevStateSnapshot {
 }
 
 export interface UpdateJevSettingsPatch {
-  apiKey?: string;
   enabled?: boolean;
   category?: string;
-  threshold?: number;
-}
-
-export interface JevTestResult {
-  ok: boolean;
-  message: string;
+  showUnknown?: boolean;
 }
 
 export interface AppConfig {

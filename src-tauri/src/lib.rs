@@ -5,6 +5,7 @@ mod gesture;
 #[cfg(windows)]
 mod gesture_win;
 mod jev;
+mod local_judge;
 mod models;
 #[cfg(windows)]
 mod platform_win;
@@ -662,48 +663,6 @@ async fn jev_update_settings(
 ) -> Result<jev::JevStateSnapshot, String> {
     ensure_shell_webview(&webview)?;
     Ok(view_manager::update_jev_settings(&app, &shared, patch))
-}
-
-#[tauri::command]
-async fn jev_test_connection(
-    webview: tauri::Webview,
-    app: AppHandle,
-    shared: State<'_, SharedState>,
-    api_key: String,
-    category: Option<String>,
-) -> Result<jev::JevTestResult, String> {
-    ensure_shell_webview(&webview)?;
-    Ok(view_manager::test_jev_connection(&app, &shared, api_key, category).await)
-}
-
-#[tauri::command]
-async fn jev_clear_cache(
-    webview: tauri::Webview,
-    app: AppHandle,
-    shared: State<'_, SharedState>,
-) -> Result<jev::JevStateSnapshot, String> {
-    ensure_shell_webview(&webview)?;
-    Ok(view_manager::clear_jev_cache(&app, &shared))
-}
-
-#[tauri::command]
-async fn jev_reset_usage(
-    webview: tauri::Webview,
-    app: AppHandle,
-    shared: State<'_, SharedState>,
-) -> Result<jev::JevStateSnapshot, String> {
-    ensure_shell_webview(&webview)?;
-    Ok(view_manager::reset_jev_usage(&app, &shared))
-}
-
-#[tauri::command]
-async fn jev_clear_error(
-    webview: tauri::Webview,
-    app: AppHandle,
-    shared: State<'_, SharedState>,
-) -> Result<jev::JevStateSnapshot, String> {
-    ensure_shell_webview(&webview)?;
-    Ok(view_manager::clear_jev_error(&app, &shared))
 }
 
 fn shutdown_gesture_host(shared: &SharedState) {
@@ -1382,11 +1341,7 @@ pub fn run() {
             gmail_action,
             gmail_navigate,
             jev_get_state,
-            jev_update_settings,
-            jev_test_connection,
-            jev_clear_cache,
-            jev_reset_usage,
-            jev_clear_error
+            jev_update_settings
         ])
         .run(tauri::generate_context!())
         .expect("error while running MultiDock");

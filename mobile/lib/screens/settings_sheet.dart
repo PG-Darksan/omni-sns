@@ -185,7 +185,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           if (widget.onOpenJevSettings != null) ...[
             const Divider(),
             ListTile(
-              title: const Text('Jev 分類フィルタ設定'),
+              title: const Text('分類フィルタ設定'),
               subtitle: Text(jevSummaryText),
               trailing: const Icon(Icons.chevron_right),
               onTap: () async {
